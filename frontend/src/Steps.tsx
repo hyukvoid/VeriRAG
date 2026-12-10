@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { ConflictGraph, GraphLegend, Inspector, type FocusTarget } from './ConflictGraph'
 import { ConstraintBar } from './ConstraintBar'
 import type { PolicyMeta, PolicyStatusKind, VerifyResponse } from './types'
-import { formatKrw, formatRange, sum } from './format'
+import { formatKrw, formatRange, plain, solverText, sum } from './format'
 
 function StepHead({ n, title, meta }: { n: number; title: string; meta?: ReactNode }) {
   return (
@@ -17,7 +17,7 @@ export function Waiting({ elapsed }: { elapsed: string }) {
   // Single synchronous request: the client cannot know which stage is running, so no per-stage progress is faked.
   return (
     <div className="waiting">
-      <p>AutoRAG 검색 → Qwen IR 추출 → Z3 수학 검증을 서버에서 실행하고 있습니다.</p>
+      <p>근거 문서 찾기 → 조건 정리 → 규정 충돌 검사를 진행하고 있습니다. 보통 1~2분 걸립니다.</p>
       <p className="mono mute">{elapsed}s 경과</p>
     </div>
   )
@@ -45,8 +45,8 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
     <>
       <StepHead
         n={1}
-        title={`AutoRAG${version ? ` ${version}` : ''} 검색`}
-        meta={result ? `${steps.length} round · ${sum(steps.map((s) => s.elapsed_ms)).toLocaleString()} ms · top_k ${steps[0]?.top_k ?? '—'}` : '검증을 실행하면 문서별 검색·검증 상태가 표시됩니다.'}
+        title="근거 문서 찾기"
+        meta={result ? `사내 문서 ${docs.length}건 중 관련 문서를 찾고 각 문서의 역할을 표시합니다` : '검증을 실행하면 문서별 역할이 표시됩니다.'}
       />
       <div className={result ? 'cols cols-1' : ''}>
         <section>
@@ -66,7 +66,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
                       <span className="mono doc-id">{d.id}</span>
                       {d.tier && <span className={`tier ${d.tier === 'INFORMAL_EMAIL_CHAT' ? 'informal' : ''}`}>{TIER_KO[d.tier]}</span>}
                       {d.title && <span className="doc-title">{d.title}</span>}
-                      {s && <span className="doc-reason">{s.reason}</span>}
+                      {s && <span className="doc-reason">{plain(s.reason)}</span>}
                     </td>
                     <td className="doc-status">
                       {s && (
@@ -75,7 +75,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
                             {blocked ? '비공식 차단' : STATUS_KO[s.status]}
                             {s.status === 'RE_SEARCHED' && s.retrieval_round !== null && ` R${s.retrieval_round}`}
                           </span>
-                          <span className="mono mute st-code">{s.status}</span>
+                          
                         </>
                       )}
                     </td>
@@ -88,7 +88,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
 
         {result && (
           <section>
-            <h3 className="sub">실행 기록</h3>
+            <h3 className="sub">검색 기록 <span className="mono mute">{version ? `AutoRAG ${version}` : ''}</span></h3>
             {steps.map((s, si) => (
               <div key={`${s.round}-${si}`} className="round">
                 <p className="round-head">
@@ -130,12 +130,12 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
   const calls = result.execution_logs.llm_calls
   return (
     <>
-      <StepHead n={2} title="Qwen IR 추출" meta={`${calls.length} call · llm_ms ${sum(calls.map((c) => c.latency_ms)).toLocaleString()}`} />
+      <StepHead n={2} title="조건 정리" meta="요청과 문서에서 기간·비용·결재 같은 판단 조건을 AI가 뽑아 정리합니다" />
       <div className="cols">
         <section>
-          <h3 className="sub">입력 질의</h3>
+          <h3 className="sub">요청 내용</h3>
           <p className="prose quote">{query}</p>
-          <h3 className="sub">핵심 발췌 원문 {result.evidence_cards.length}</h3>
+          <h3 className="sub">근거로 쓰인 문서 문장 {result.evidence_cards.length}</h3>
           <ul className="excerpts">
             {result.evidence_cards.map((c, ci) => (
               <li key={`${c.evidence_id}-${ci}`} className={`ex tag-${c.highlight_tag}`}>
@@ -146,7 +146,10 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
           </ul>
         </section>
         <section>
-          <h3 className="sub">추출된 정규화 IR</h3>
+          <h3 className="sub">AI가 정리한 판단 조건</h3>
+          <p className="prose mute">요청과 문서에서 기간·비용·결재 경로 등 판단에 필요한 조건을 AI가 {calls.reduce((a, c) => a + c.extracted_ir.length, 0)}개 항목으로 정리했습니다. 이 조건으로 다음 단계에서 규정 충돌을 자동 검사합니다.</p>
+          <details className="fold expert">
+            <summary>AI 분석 기록 보기 (전문가용 · 모델 · 소요 시간 · 원본 데이터)</summary>
           {calls.map((c, i) => (
             <div key={i} className="call">
               <dl className="mono call-meta">
@@ -161,6 +164,7 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
               </details>
             </div>
           ))}
+          </details>
         </section>
       </div>
     </>
@@ -172,74 +176,68 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
 export function Step3({ result }: { result: VerifyResponse }) {
   const z = result.z3_analysis
   const trace = result.execution_logs.z3_trace
+  const reasons = new Map(result.policy_statuses.map((p) => [p.doc_id, p.reason]))
   return (
     <>
       <StepHead
         n={3}
-        title="Z3 수학 검증"
-        meta={<>z3_ms {sum(trace.map((t) => t.elapsed_ms)).toLocaleString()} · request_compatibility <span className={`tone-${z.status}`}>{z.status}</span> · {[...new Set(trace.map((t) => t.backend))].join(', ')}</>}
+        title="규정 충돌 검사"
+        meta={<>검사 결과 <span className={`tone-${z.status}`}>{solverText(z.status)}</span> · 충돌 조항 {z.unsat_core.length}개</>}
       />
-      <div className="cols">
-        <section>
-          <h3 className="sub">{z.unsat_core.length ? `충돌 원인 — UNSAT Core ${z.unsat_core.length}` : '충돌 원인'}</h3>
-          {z.unsat_core.length === 0 ? (
-            <p className="tone-SAT">충돌 없음 — 검사된 조항이 모두 양립합니다 ({z.status}).</p>
-          ) : (
-            <ol className="core">
-              {z.unsat_core.map((c, i) => (
-                <li key={`${c.tracking_id}-${i}`}>
-                  <span className="mono mute core-n">{i + 1}</span>
-                  <div>
-                    <p className="core-ref"><span className="mono">{c.doc_id}</span> {c.clause}</p>
-                    <p className="mono core-c">{c.constraint}</p>
-                    <p className="mono mute core-id">{c.tracking_id}</p>
-                  </div>
+      <section className="plain-sec">
+        <h3 className="sub">{z.unsat_core.length ? '서로 충돌한 규정 조항' : '검사 결과'}</h3>
+        {z.unsat_core.length === 0 ? (
+          <p className="tone-SAT">충돌 없음 — 검사한 규정 조항이 모두 함께 지켜질 수 있습니다.</p>
+        ) : (
+          <ol className="core">
+            {z.unsat_core.map((c, i) => (
+              <li key={`${c.tracking_id}-${i}`}>
+                <span className="mono mute core-n">{i + 1}</span>
+                <div>
+                  <p className="core-ref"><span className="mono">{c.doc_id}</span> {c.clause}</p>
+                  <p className="core-plain">{plain(reasons.get(c.doc_id) ?? '')}</p>
+                  <p className="mono mute core-c">{c.constraint}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <details className="fold expert">
+        <summary>상세 검증 근거 보기 (전문가용 · 조건 분기 · 검사 로그 · 검증식)</summary>
+        {z.branches.length > 0 && (
+          <>
+            <h3 className="sub">확인되지 않은 사실에 따른 결과</h3>
+            <ul className="branches">
+              {z.branches.map((b, i) => (
+                <li key={i} className="mono">
+                  {Object.entries(b.assumption).map(([k, v]) => `${k} = ${String(v).toUpperCase()}`).join(', ')}
+                  <span className={`tone-${b.status}`}> → {solverText(b.status)}</span>
+                  {b.feasible_retention_range && ` · ${formatRange(b.feasible_retention_range)}`}
+                  {b.budget_krw !== null && ` · ${formatKrw(b.budget_krw)}`}
                 </li>
               ))}
-            </ol>
-          )}
-          {z.branches.length > 0 && (
-            <>
-              <h3 className="sub">미확인 사실 분기</h3>
-              <ul className="branches">
-                {z.branches.map((b, i) => (
-                  <li key={i} className="mono">
-                    {Object.entries(b.assumption).map(([k, v]) => `${k} = ${String(v).toUpperCase()}`).join(', ')}
-                    <span className={`tone-${b.status}`}> → {b.status}</span>
-                    {b.feasible_retention_range && ` · ${formatRange(b.feasible_retention_range)}`}
-                    {b.budget_krw !== null && ` · ${formatKrw(b.budget_krw)}`}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <details className="fold">
-            <summary>Z3 단계별 검사 로그 ({trace.length}단계)</summary>
-          <table className="tbl">
-            <thead><tr><th>stage</th><th>branch</th><th>status</th><th className="num">ms</th></tr></thead>
-            <tbody>
-              {trace.map((t, i) => (
-                <tr key={i}>
-                  <td className="mono">{t.stage}</td>
-                  <td className="mono mute">{t.branch_id}</td>
-                  <td className={`mono tone-${t.status}`}>{t.status}</td>
-                  <td className="mono num">{t.elapsed_ms}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </details>
-        </section>
-        <section>
-          <h3 className="sub">SMT-LIB2</h3>
-          {z.smt2 ? (
-            <details className="fold">
-              <summary>SMT-LIB2 원문 보기 ({z.smt2.split('\n').length}줄)</summary>
-              <Code text={z.smt2} tall />
-            </details>
-          ) : <p className="mute">응답에 z3_analysis.smt2가 없습니다.</p>}
-        </section>
-      </div>
+            </ul>
+          </>
+        )}
+        <h3 className="sub">단계별 검사 로그 · {sum(trace.map((t) => t.elapsed_ms)).toLocaleString()} ms</h3>
+        <table className="tbl">
+          <thead><tr><th>stage</th><th>branch</th><th>status</th><th className="num">ms</th></tr></thead>
+          <tbody>
+            {trace.map((t, i) => (
+              <tr key={i}>
+                <td className="mono">{t.stage}</td>
+                <td className="mono mute">{t.branch_id}</td>
+                <td className={`mono tone-${t.status}`}>{t.status}</td>
+                <td className="mono num">{t.elapsed_ms}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <h3 className="sub">검증식 (SMT-LIB2)</h3>
+        {z.smt2 ? <Code text={z.smt2} tall /> : <p className="mute">응답에 검증식이 없습니다.</p>}
+      </details>
     </>
   )
 }
@@ -258,57 +256,58 @@ export function Step4({ result: r, query, onRerun, policies }: { result: VerifyR
 
   return (
     <>
-      <StepHead n={4} title="최종 판정 근거" meta={`${r.verdict} · Z3 ${z.status} · SSOT ${r.ssot_verdict}`} />
-      <p className="prose lead">{r.summary}</p>
-      <p className="caption scope">{r.scope_notice}</p>
-
-      <section className="arch" aria-label="충돌 구조">
-        <div className="arch-graph">
-          <h3 className="sub">충돌 구조</h3>
-          <ConflictGraph result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
-          <GraphLegend />
-        </div>
-        <div className="arch-ins">
-          <h3 className="sub">근거 인스펙터</h3>
-          <Inspector result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
-        </div>
-      </section>
-
-      <ConstraintBar result={r} />
+      <StepHead n={4} title="최종 판정 근거" meta={<>규정 검증 결과 <span className={`tone-${z.status}`}>{solverText(z.status)}</span></>} />
+      <p className="prose lead">{plain(r.summary)}</p>
+      <p className="caption scope">{plain(r.scope_notice)}</p>
 
       <div className="cols">
         <section>
           <h3 className="sub">현재 요청</h3>
           <dl className="kv">
-            <div><dt>Z3</dt><dd className={`mono tone-${z.status}`}>{z.status}</dd></div>
+            <div><dt>규정 검증</dt><dd className={`tone-${z.status}`}>{solverText(z.status)}</dd></div>
             <div><dt>허용 보관 구간</dt><dd className="mono big">{formatRange(z.feasible_retention_range)}</dd></div>
             {!cf.available && cf.calculated_budget_krw !== null && (
               <div><dt>실질 월 예산</dt><dd className="mono big">{formatKrw(cf.calculated_budget_krw)}</dd></div>
             )}
-            <div><dt>근거</dt><dd className="mono">UNSAT core {z.unsat_core.length} · 검색 {new Set(r.execution_logs.autorag_steps.map((s) => s.round)).size} round</dd></div>
+            <div><dt>충돌 조항</dt><dd className="mono">{z.unsat_core.length}개</dd></div>
           </dl>
-          {!cf.available && <p className="prose mute">{cf.explanation}</p>}
+          {!cf.available && <p className="prose mute">{plain(cf.explanation)}</p>}
         </section>
         <section>
-          <h3 className="sub">반사실 대안</h3>
+          <h3 className="sub">이렇게 바꾸면 가능 (수정안)</h3>
           {cf.available ? (
             <>
               <dl className="kv">
-                <div><dt>변경</dt><dd className="mono">{cf.suggested_change}</dd></div>
-                {repair && <div><dt>Z3</dt><dd className={`mono tone-${repair.status}`}>{repair.status}</dd></div>}
+                <div><dt>바꿀 조건</dt><dd className="mono">{cf.suggested_change}</dd></div>
+                {repair && <div><dt>규정 검증</dt><dd className={`tone-${repair.status}`}>{solverText(repair.status)}</dd></div>}
                 {cf.calculated_budget_krw !== null && <div><dt>실질 월 예산</dt><dd className="mono big tone-alt">{formatKrw(cf.calculated_budget_krw)}</dd></div>}
               </dl>
-              <p className="prose">{cf.explanation}</p>
-              <p className="caption">대안은 현재 판정을 바꾸지 않습니다.</p>
+              <p className="prose">{plain(cf.explanation)}</p>
+              <p className="caption">수정안은 참고용이며 현재 판정을 바꾸지 않습니다.</p>
               {annualQuery && (
                 <button className="btn-pri rerun" onClick={() => onRerun(annualQuery)}>요청을 ‘월간’ → ‘연간’으로 수정해 재실행</button>
               )}
             </>
           ) : (
-            <p className="mute">필요한 대안이 없습니다.</p>
+            <p className="mute">수정할 필요가 없습니다.</p>
           )}
         </section>
       </div>
+
+
+      <ConstraintBar result={r} />
+
+      <section className="arch" aria-label="충돌 구조">
+        <div className="arch-graph">
+          <h3 className="sub">어떤 문서가 충돌했나</h3>
+          <ConflictGraph result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
+          <GraphLegend />
+        </div>
+        <div className="arch-ins">
+          <h3 className="sub">선택한 항목의 근거</h3>
+          <Inspector result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
+        </div>
+      </section>
 
     </>
   )

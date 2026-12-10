@@ -63,7 +63,8 @@ function Gauge({ title, unit, fmt, bands, markers, emptyNote }: {
   )
 }
 
-const assumptionText = (a: Record<string, boolean>) => Object.entries(a).map(([k, v]) => `${k}=${v ? 'T' : 'F'}`).join(', ')
+// Technical assumption names stay in the tooltip; the label says what it means.
+const assumptionText = (_a: Record<string, boolean>) => '확인 필요한 조건 충족 시'
 
 export function ConstraintBar({ result: r }: { result: VerifyResponse }) {
   const z = r.z3_analysis
@@ -77,12 +78,12 @@ export function ConstraintBar({ result: r }: { result: VerifyResponse }) {
   for (const b of z.branches) if (b.status === 'SAT' && b.feasible_retention_range) dayBands.push({ range: b.feasible_retention_range, label: `조건부 (${assumptionText(b.assumption)})`, kind: 'branch' })
   const dayMarkers: Marker[] = []
   if (limit) dayMarkers.push({ value: limit.value, label: '현재 요청', kind: 'current' })
-  if (altDays !== null && altDays !== limit?.value) dayMarkers.push({ value: altDays, label: 'Z3 대안', kind: 'alt' })
+  if (altDays !== null && altDays !== limit?.value) dayMarkers.push({ value: altDays, label: '수정안', kind: 'alt' })
 
   const costNow = numFromIr(r, 'primary_cost')?.value ?? (!cf.available ? cf.calculated_budget_krw : null)
   const costMarkers: Marker[] = []
   if (costNow !== null) costMarkers.push({ value: costNow, label: '현재 요청', kind: 'current' })
-  if (cf.available && cf.calculated_budget_krw !== null) costMarkers.push({ value: cf.calculated_budget_krw, label: 'Z3 대안', kind: 'alt' })
+  if (cf.available && cf.calculated_budget_krw !== null) costMarkers.push({ value: cf.calculated_budget_krw, label: '수정안', kind: 'alt' })
   const costBands: Band[] = z.branches
     .filter((b) => b.status === 'SAT' && b.budget_krw !== null)
     .map((b) => ({ range: { min: b.budget_krw!, max: b.budget_krw! }, label: `조건부 (${assumptionText(b.assumption)})`, kind: 'branch' }))
@@ -96,11 +97,11 @@ export function ConstraintBar({ result: r }: { result: VerifyResponse }) {
       {showDays && (
         <Gauge
           title="보관 기간"
-          unit={`${limitName} · 일`}
+          unit="일"
           fmt={(n) => `${n}일`}
           bands={dayBands}
           markers={dayMarkers}
-          emptyNote={!z.feasible_retention_range ? '현재 조건의 허용 구간 없음 (UNSAT)' : undefined}
+          emptyNote={!z.feasible_retention_range ? '현재 조건으로는 허용 가능한 기간 없음' : undefined}
         />
       )}
       {showCost && <Gauge title="실질 월 예산" unit="KRW" fmt={formatKrw} bands={costBands} markers={costMarkers} />}

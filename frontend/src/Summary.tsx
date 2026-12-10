@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { VerifyResponse } from './types'
-import { formatKrw, formatRange } from './format'
+import { formatKrw, formatRange, plain, solverText } from './format'
 
 export function saveReport(r: VerifyResponse, query: string) {
   const z = r.z3_analysis
@@ -54,45 +54,44 @@ export function Summary({ result: r, loading, elapsed, baselineRequested, query,
 
       <div className="sum-grid">
         <div className="sum-col">
-          <p className="sum-who">일반 LLM <span className="mute">Qwen 단독 · Z3 없음</span></p>
+          <p className="sum-who">일반 AI 답변 <span className="mute">규정 검증 없이 AI 혼자 판단</span></p>
           {loading ? (
             <p className="sum-wait mono">응답 대기 · {elapsed}s</p>
           ) : !baselineRequested ? (
-            <p className="sum-note">비교가 꺼져 있습니다. 입력창의 ‘일반 LLM 답변과 비교’를 켜고 다시 실행하세요.</p>
+            <p className="sum-note">비교가 꺼져 있습니다. 입력창의 ‘일반 AI 답변과 비교’를 켜고 다시 실행하세요.</p>
           ) : !b ? (
-            <p className="sum-note bad">응답에 일반 LLM 결과(baseline_llm)가 없습니다. 다시 실행해 주세요.</p>
+            <p className="sum-note bad">일반 AI 답변을 받지 못했습니다. 다시 실행해 주세요.</p>
           ) : failed ? (
             <>
-              <p className="sum-verdict bad">일반 LLM 호출 실패</p>
+              <p className="sum-verdict bad">일반 AI 답변 실패</p>
               <p className="sum-note">{b.answer}</p>
             </>
           ) : (
             <>
-              <p className="sum-verdict">{b.verdict_label}</p>
+              <p className="sum-verdict">{plain(b.verdict_label)}</p>
               {b.hallucination_note
-                ? <p className="sum-flag bad">오류 탐지 — {b.hallucination_note}</p>
-                : <p className="sum-flag ok">VeriRAG 검증과 모순 없음</p>}
-              <p className="mono mute sum-meta">{b.used_model} · {b.latency_ms.toLocaleString()} ms</p>
+                ? <p className="sum-flag bad">이 답변의 문제 — {plain(b.hallucination_note)}</p>
+                : <p className="sum-flag ok">규정 검증 결과와 일치</p>}
             </>
           )}
         </div>
 
         <div className="sum-col">
-          <p className="sum-who">VeriRAG <span className="mute">AutoRAG + Qwen + Z3</span></p>
+          <p className="sum-who">VeriRAG 판정 <span className="mute">사내 문서 근거 + 규정 자동 검증</span></p>
           {loading || !r || !z || !cf ? (
             <p className="sum-wait mono">응답 대기 · {elapsed}s</p>
           ) : (
             <>
               <p className={`sum-verdict tone-${r.verdict}`}>
-                {r.ssot_verdict === 'INDETERMINATE' && '판단 보류 · '}{r.verdict_label}
+                {r.ssot_verdict === 'INDETERMINATE' && !r.verdict_label.includes('판단 보류') && '판단 보류 · '}{plain(r.verdict_label)}
               </p>
               <dl className="sum-facts">
-                <div><dt>Z3</dt><dd className={`mono tone-${z.status}`}>{z.status}</dd></div>
-                <div><dt>허용 구간</dt><dd className="mono">{formatRange(z.feasible_retention_range)}</dd></div>
+                <div><dt>규정 검증</dt><dd className={`tone-${z.status}`}>{solverText(z.status)}</dd></div>
+                <div><dt>허용 보관 기간</dt><dd className="mono">{formatRange(z.feasible_retention_range)}</dd></div>
                 {cf.calculated_budget_krw !== null && (
-                  <div><dt>{cf.available ? '대안 월 예산' : '실질 월 예산'}</dt><dd className="mono">{formatKrw(cf.calculated_budget_krw)}</dd></div>
+                  <div><dt>{cf.available ? '수정안 적용 시 월 예산' : '실질 월 예산'}</dt><dd className="mono">{formatKrw(cf.calculated_budget_krw)}</dd></div>
                 )}
-                <div><dt>충돌 조항</dt><dd className="mono">{z.unsat_core.length}</dd></div>
+                <div><dt>충돌 조항</dt><dd className="mono">{z.unsat_core.length}개</dd></div>
               </dl>
             </>
           )}
@@ -103,7 +102,7 @@ export function Summary({ result: r, loading, elapsed, baselineRequested, query,
         <div className="sum-actions">
           {b && !failed && (
             <button className="link-btn" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-              {open ? '일반 LLM 원문 접기' : '일반 LLM 원문 보기'}
+              {open ? '일반 AI 답변 원문 접기' : '일반 AI 답변 원문 보기'}
             </button>
           )}
           <button className="link-btn" onClick={onSave}>감사 리포트 저장 (.json)</button>

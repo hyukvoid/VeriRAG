@@ -195,7 +195,6 @@ export function Sidebar(p: Props) {
 
       <footer className="side-foot">
         <div className="foot-row">{conn(p.health)}</div>
-        <Engines health={p.health} />
       </footer>
     </aside>
   )
@@ -276,28 +275,13 @@ function ago(t: number) {
 
 function conn(health: Health | null | 'error') {
   if (health === null) return <span className="conn"><i />CONNECTING</span>
-  if (health === 'error') return <span className="conn bad"><i />OFFLINE</span>
+  if (health === 'error') return <span className="conn bad"><i />OFFLINE<span className="conn-note">검증 서버에 연결할 수 없음</span></span>
   const ok = health.autorag.ok && health.llm.ok && health.z3.ok
-  return <span className={`conn ${ok ? 'ok' : 'warn'}`}><i />{ok ? 'LIVE' : 'DEGRADED'}</span>
-}
-
-function Engines({ health }: { health: Health | null | 'error' }) {
-  const h = health && health !== 'error' ? health : null
-  const v = h?.autorag.version.trim()
-  const rows: [string, string, boolean | undefined][] = [
-    ['AutoRAG', v && v.toLowerCase() !== 'unknown' ? v.replace(/^autorag\s*/i, '') : '—', h?.autorag.ok],
-    ['Qwen', h ? h.llm.primary_model + (h.llm.fallback_models.length ? ` +${h.llm.fallback_models.length}` : '') : '—', h?.llm.ok],
-    ['Z3', h?.z3.version ?? '—', h?.z3.ok],
-  ]
+  const detail = `AutoRAG ${health.autorag.version} · ${health.llm.primary_model} · Z3 ${health.z3.version}`
   return (
-    <dl className="engines">
-      {rows.map(([k, val, ok]) => (
-        <div key={k}>
-          <dt>{k}</dt>
-          <dd className={`mono ${ok === false ? 'bad' : ''}`} title={val}>{val}</dd>
-        </div>
-      ))}
-    </dl>
+    <span className={`conn ${ok ? 'ok' : 'warn'}`} title={detail}>
+      <i />{ok ? 'LIVE' : 'DEGRADED'}<span className="conn-note">{ok ? '검증 서버 연결됨' : '일부 기능 점검 필요'}</span>
+    </span>
   )
 }
 

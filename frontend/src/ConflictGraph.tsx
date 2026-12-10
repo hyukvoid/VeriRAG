@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PolicyMeta, PolicyStatus, VerifyResponse } from './types'
-import { sum } from './format'
+import { plain, solverText } from './format'
 
 export type FocusTarget = 'request' | 'z3' | string // string = doc_id
 
@@ -77,7 +77,6 @@ export function ConflictGraph({ result, policies, query, focus, onFocus }: {
 
   const { left, right } = buildGraph(result, policies, query)
   const z = result.z3_analysis
-  const z3ms = sum(result.execution_logs.z3_trace.map((t) => t.elapsed_ms))
 
   // Layout from measured width: columns shrink, never overflow.
   const nodeW = Math.max(130, Math.min(280, (w - Z_W - 80) / 2))
@@ -125,9 +124,9 @@ export function ConflictGraph({ result, policies, query, focus, onFocus }: {
             style={{ left: zx, top: zy, width: Z_W, height: Z_H }}
             onClick={() => onFocus('z3')}
           >
-            <span className="gz-title">Z3 검증 엔진</span>
-            <span className="mono gz-status">{z.status}</span>
-            <span className="mono gz-meta">{z3ms.toLocaleString()} ms · core {z.unsat_core.length}</span>
+            <span className="gz-title">규정 자동 검증</span>
+            <span className="gz-status">{solverText(z.status)}</span>
+            <span className="gz-meta">충돌 조항 {z.unsat_core.length}개</span>
           </button>
           {right.map((n, i) => (
             <Node key={n.key} n={n} x={rx} y={yAt(right.length, i)} width={nodeW} focus={focus} onFocus={onFocus} />
@@ -200,8 +199,8 @@ export function Inspector({ result, policies, query, focus, onFocus }: {
         <p className="ins-quote">{query}</p>
       </section>
       <section data-focus="z3" className={`ins ${focus === 'z3' ? 'on' : ''}`} onClick={() => onFocus('z3')}>
-        <h4>Z3 검증 <span className={`mono tone-${z.status}`}>{z.status}</span></h4>
-        {z.unsat_core.length === 0 ? <p className="mute">충돌 조항 없음</p> : (
+        <h4>규정 검증 결과 <span className={`tone-${z.status}`}>{solverText(z.status)}</span></h4>
+        {z.unsat_core.length === 0 ? <p className="mute">충돌한 조항이 없습니다</p> : (
           <ol className="ins-core">
             {z.unsat_core.map((c, i) => (
               <li key={`${c.tracking_id}-${i}`}><span className="mono">{c.doc_id} {c.clause}</span><span className="mono ins-c">{c.constraint}</span></li>
@@ -216,7 +215,7 @@ export function Inspector({ result, policies, query, focus, onFocus }: {
           <section key={d.key} data-focus={d.key} className={`ins ins-${d.tone} ${focus === d.key ? 'on' : ''}`} onClick={() => onFocus(d.key)}>
             <h4><span className="mono">{d.key}</span>{d.tag && <span className={`gn-tag t-${d.tone}`}>{d.tag}</span>}</h4>
             <p className="ins-title">{d.title}</p>
-            {statusOf.get(d.key)?.reason && <p className="ins-reason">{statusOf.get(d.key)!.reason}</p>}
+            {statusOf.get(d.key)?.reason && <p className="ins-reason">{plain(statusOf.get(d.key)!.reason)}</p>}
             {cards.map((c, i) => (
               <blockquote key={`${c.evidence_id}-${i}`} className="ins-quote"><span className="mono ins-clause">{c.clause}</span>{c.excerpt}</blockquote>
             ))}

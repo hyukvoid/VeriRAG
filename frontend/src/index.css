@@ -558,3 +558,13 @@ img, svg, pre, table { max-width: 100%; }
   .stage { overflow: visible; }
   .nav { position: sticky; bottom: 0; z-index: 2; }
 }
+
+/* plain-language pass */
+.conn-note { font-family: var(--sans); font-weight: 400; font-size: 12px; color: var(--mute); margin-left: 8px; }
+.core-plain { font-size: 14px; margin-top: 2px; }
+.core-c { font-size: 12px !important; }
+.plain-sec { display: flex; flex-direction: column; gap: 12px; max-width: 900px; }
+.fold.expert { margin-top: 28px; }
+.fold.expert[open] { gap: 12px; }
+.gz-status { font-size: 17px; font-weight: 700; }
+.g-empty { justify-content: flex-end; padding-right: 8px; }

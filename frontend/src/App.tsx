@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { deletePolicy, getHealth, getPolicies, indexCorpus, loadPolicyText, uploadPolicy, verify } from './api'
 import type { Health, PolicyMeta, StructuredError, VerifyResponse } from './types'
-import { sum } from './format'
+import { solverText, sum } from './format'
 import { Step1, Step2, Step3, Step4, Waiting } from './Steps'
 import { Summary, saveReport } from './Summary'
 import { ACCEPT, Sidebar, isPdf, validateUpload, type SyncState } from './Sidebar'
@@ -22,7 +22,8 @@ const EXAMPLES = [
   },
 ]
 
-const STEPS = ['AutoRAG 검색', 'Qwen IR 추출', 'Z3 수학 검증', '최종 판정'] as const
+const VERDICT_SHORT = { REJECTED: '반려', CONDITIONAL_APPROVAL: '조건부 승인', APPROVED: '승인 가능' } as const
+const STEPS = ['근거 문서 찾기', '조건 정리', '규정 충돌 검사', '최종 판정'] as const
 
 type Preview = { id: string; title: string; filename: string }
 
@@ -172,10 +173,10 @@ export default function App() {
   const logs = result?.execution_logs
   const stepMeta: { ms?: number; status?: string; tone?: string }[] = result && logs
     ? [
-        { ms: sum(logs.autorag_steps.map((s) => s.elapsed_ms)), status: `${logs.autorag_steps.length} round` },
-        { ms: sum(logs.llm_calls.map((c) => c.latency_ms)), status: `${logs.llm_calls.length} call` },
-        { ms: sum(logs.z3_trace.map((z) => z.elapsed_ms)), status: result.z3_analysis.status, tone: result.z3_analysis.status },
-        { status: result.verdict, tone: result.verdict },
+        { ms: sum(logs.autorag_steps.map((s) => s.elapsed_ms)), status: `${new Set(logs.autorag_steps.flatMap((s) => s.hits.map((h) => h.doc_id))).size}개 문서` },
+        { ms: sum(logs.llm_calls.map((c) => c.latency_ms)), status: 'AI 분석' },
+        { ms: sum(logs.z3_trace.map((z) => z.elapsed_ms)), status: solverText(result.z3_analysis.status), tone: result.z3_analysis.status },
+        { status: VERDICT_SHORT[result.verdict], tone: result.verdict },
       ]
     : [{}, {}, {}, {}]
 
@@ -237,7 +238,7 @@ export default function App() {
                     <span className="mono step-meta">
                       {loading ? '응답 대기' : result ? (
                         <>
-                          {m.ms !== undefined && <>{m.ms.toLocaleString()} ms · </>}
+                          {m.ms !== undefined && <>{m.ms < 1000 ? '1초 미만' : `${Math.round(m.ms / 1000)}초`} · </>}
                           <span className={`tone-${m.tone ?? 'none'}`}>{m.status}</span>
                         </>
                       ) : '—'}
@@ -290,7 +291,7 @@ function Hero(p: {
     <div className="hero">
       <img src="/veriRAG_Favicon.jpg" alt="" className="hero-logo" />
       <h1>이 결재, 규정과 정말 맞나요?</h1>
-      <p className="hero-sub">요청이나 지시 내용을 그대로 붙여 넣으세요. 사내 문서에서 근거를 찾아 Z3로 모순 여부를 증명합니다.</p>
+      <p className="hero-sub">요청이나 지시 내용을 그대로 붙여 넣으세요. 사내 규정·문서에서 근거를 찾아 규정과 충돌하는지 자동으로 검사합니다.</p>
 
       <div className="composer">
         <textarea
@@ -306,7 +307,7 @@ function Hero(p: {
         <div className="composer-bar">
           <label className="check">
             <input type="checkbox" checked={p.includeBaseline} onChange={(e) => p.setIncludeBaseline(e.target.checked)} />
-            일반 LLM 답변과 비교
+            일반 AI 답변과 비교
           </label>
           <span className="mono mute counter">{p.query.length}/4000 · Ctrl+Enter</span>
           <button className="btn-pri" onClick={p.onRun} disabled={!p.query.trim()}>검증 실행</button>
