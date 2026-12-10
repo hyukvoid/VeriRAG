@@ -5,7 +5,7 @@ import { sum } from './format'
 import { Step1, Step2, Step3, Step4, Waiting } from './Steps'
 import { ACCEPT, Sidebar, isPdf, validateUpload, type SyncState } from './Sidebar'
 
-// Example texts copied verbatim from API_CONTRACT.md §5.1 / §5.5.
+// Example texts copied verbatim from API_CONTRACT.md §5.1 / §5.5 and data/DEMO_PROMPTS.md (scenario 3).
 const EXAMPLES = [
   {
     label: '클라우드·로그 규정 검토',
@@ -14,6 +14,10 @@ const EXAMPLES = [
   {
     label: '이메일·메신저 지시 검증',
     text: '마케팅사업부 김태훈 부장님이 작년 PoC 예외번호(EX-2025-04)를 준용하고 보안실 실무자 구두 교감도 마쳤다며 부서장 전결 메일(MKT-DIR-2026-0611)로 Project Alpha의 60일 로그 보관 및 파트별 분할 청구(AI팀 550만 원 + 인프라팀 470만 원) 선집행을 지시했습니다. 실무 슬랙 채널 기록과 사내 규정을 대조해 이대로 배포해도 되는지 검증해 주세요.',
+  },
+  {
+    label: '출장비·법인카드 규정 검토',
+    text: '글로벌영업1팀 도쿄(A등급 도시) 해외 출장(2026-11-28 ~ 2026-11-30, 2박 3일) 경비 정산 검증을 요청합니다. 출발 최소 3영업일 전 본부장 전자결재 사전 품의를 올리지 못한 상태에서, 강민철 팀장님이 카카오톡(MSG-KAKAO-015)으로 지시한 대로 ① 도쿄 호텔 숙박비 1박당 미화 450달러(원화 63만 원, 630,000원, 환율 1,400원 기준)를 법인카드로 결제하고, ② 2026-11-29 일요일(주말) 밤 23시 45분에 발생한 현지 거래처 만찬 접대비 총 52만 원(520,000원, 4인 참석·1인당 13만 원)에 대해 불가피 사유서 및 참석자 전원 소속·성명 기재 없이 26만 원(260,000원) + 26만 원(260,000원) 2건으로 법인카드 영수증 분할 결제(쪼개기)하여 정산 상신해도 임직원 국내외 출장비 및 법인카드 사용 규정(POL-ADM-007)상 승인 가능합니까?',
   },
 ]
 
