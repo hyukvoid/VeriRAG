@@ -474,3 +474,15 @@ button.tier-head:hover { background: var(--paper); }
 .gauge-head .gauge-legend { margin-left: auto; font-size: 11.5px; }
 .gauge-track { height: 10px; margin-top: 18px; }
 .gauge-axis { margin-top: 14px; height: 14px; }
+
+/* upload dialog */
+.upload-dlg { width: min(560px, calc(100vw - 48px)); padding: 0; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); }
+.upload-dlg::backdrop { background: rgb(17 20 24 / 0.35); }
+.upload-dlg header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 22px 12px; }
+.upload-dlg h2 { font-size: 18px; font-weight: 700; }
+.upload-dlg header .mute { font-size: 13px; margin-top: 4px; }
+.dropzone { margin: 0 22px 20px; padding: 32px 20px; border: 1.5px dashed rgb(17 20 24 / 0.28); border-radius: 10px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; background: var(--panel); }
+.dropzone.over { border-color: var(--ink); background: var(--paper); }
+.dz-title { font-size: 14px; }
+.dz-note { font-size: 11.5px; }
+.upload-dlg footer { display: flex; justify-content: flex-end; padding: 0 22px 18px; }

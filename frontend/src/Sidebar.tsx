@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { AuthorityTier, Health, Mode, PolicyMeta, PolicyStatus } from './types'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { AuthorityTier, Health, PolicyMeta, PolicyStatus } from './types'
 
-// pdfUrl: object URL for the browser's built-in PDF viewer (no client-side text extraction).
-export interface LocalDoc { id: string; filename: string; title: string; text: string; pdfUrl?: string }
 
 export type SyncState =
   | { phase: 'idle' }
@@ -12,7 +10,7 @@ export type SyncState =
 
 const MAX_TEXT_BYTES = 1_000_000
 const MAX_PDF_BYTES = 20_000_000
-const ACCEPT = '.pdf,.txt,.md'
+export const ACCEPT = '.pdf,.txt,.md'
 const TAG: Partial<Record<PolicyStatus['status'], string>> = { CONFLICT: '충돌', CITED: '인용', RE_SEARCHED: '재검색' }
 
 /* ---------- source channels ---------- */
@@ -45,29 +43,25 @@ interface Props {
   collapsed: boolean
   onToggle: () => void
   onNew: () => void
-  mode: Mode
-  setMode: (m: Mode) => void
+  onOpenUpload: () => void
   busy: boolean
   health: Health | null | 'error'
   policies: PolicyMeta[] | 'error' | null
-  localDocs: LocalDoc[]
   statuses: Map<string, PolicyStatus>
   onFiles: (files: File[]) => void
-  onPreview: (doc: { id: string; title: string; filename: string; local?: LocalDoc }) => void
+  onPreview: (doc: { id: string; title: string; filename: string }) => void
   sync: SyncState
   onSync: () => void
   uploading: string | null
 }
 
 export function Sidebar(p: Props) {
-  const fileInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [filter, setFilter] = useState<Source | null>(null)
   const [closed, setClosed] = useState<Set<AuthorityTier>>(new Set())
   const pick = (list: FileList | null) => {
     if (!list) return
     p.onFiles([...list])
-    if (fileInput.current) fileInput.current.value = ''
   }
 
   if (p.collapsed) {
@@ -109,8 +103,8 @@ export function Sidebar(p: Props) {
             <button
               className="sync-btn"
               onClick={p.onSync}
-              disabled={syncing || p.mode !== 'live' || p.busy}
-              title={p.mode !== 'live' ? 'Live 모드에서만 동기화할 수 있습니다' : 'POST /api/index 로 AutoRAG 인덱스를 갱신합니다'}
+              disabled={syncing || p.busy}
+              title="POST /api/index 로 AutoRAG 인덱스를 갱신합니다"
             >
               {syncing ? '동기화 중' : '동기화'}
             </button>
@@ -153,13 +147,12 @@ export function Sidebar(p: Props) {
         >
           <div className="sec-head">
             <h2>문서함{filter && <span className="filter-chip"> · {SOURCES.find((s) => s.id === filter)!.label}</span>}</h2>
-            <span className="mono mute">{visible.length + (filter ? 0 : p.localDocs.length)}</span>
+            <span className="mono mute">{visible.length}</span>
           </div>
-          <button className="upload-btn" onClick={() => fileInput.current?.click()}>
+          <button className="upload-btn" onClick={p.onOpenUpload}>
             + 문서 추가 (PDF · TXT · MD)
           </button>
           {p.uploading && <p className="upload-status" role="status"><i aria-hidden />{p.uploading}</p>}
-          <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden onChange={(e) => pick(e.target.files)} />
           {dragging && <p className="drop-hint">여기에 놓으면 추가합니다 (PDF · TXT · MD)</p>}
 
           {p.policies === null && <p className="mute lib-note">불러오는 중</p>}
@@ -195,43 +188,12 @@ export function Sidebar(p: Props) {
             )
           })}
 
-          {!filter && p.localDocs.length > 0 && (
-            <div className="tier">
-              <p className="tier-head static">
-                <span className="tier-title"><span>임시 추가 파일</span><span className="tier-note">이 브라우저에만 · 검증 미반영</span></span>
-                <span className="mono tb-count">{p.localDocs.length}</span>
-              </p>
-              <ul className="doc-list">
-                {p.localDocs.map((d) => (
-                  <li key={d.id}>
-                    <button className="doc" onClick={() => p.onPreview({ ...d, local: d })} title={d.title}>
-                      <span className="dot dot-local" aria-hidden />
-                      <span className="doc-main">
-                        <span className="doc-name">{d.title}</span>
-                        <span className="mono doc-code">{d.filename}</span>
-                      </span>
-                      <span className="doc-tag tag-local">미반영</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </section>
       </div>
 
       <footer className="side-foot">
-        <div className="foot-row">
-          {conn(p.mode, p.health)}
-          <div className="seg" role="radiogroup" aria-label="데이터 모드">
-            {(['live', 'mock'] as const).map((m) => (
-              <button key={m} role="radio" aria-checked={p.mode === m} className={p.mode === m ? 'on' : ''} onClick={() => p.setMode(m)} disabled={p.busy || syncing}>
-                {m === 'mock' ? 'Mock' : 'Live'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <Engines mode={p.mode} health={p.health} />
+        <div className="foot-row">{conn(p.health)}</div>
+        <Engines health={p.health} />
       </footer>
     </aside>
   )
@@ -285,16 +247,15 @@ function ago(t: number) {
   return `${Math.floor(s / 3600)}시간 전`
 }
 
-function conn(mode: Mode, health: Health | null | 'error') {
-  if (mode === 'mock') return <span className="mock-flag">MOCK DATA</span>
+function conn(health: Health | null | 'error') {
   if (health === null) return <span className="conn"><i />CONNECTING</span>
   if (health === 'error') return <span className="conn bad"><i />OFFLINE</span>
   const ok = health.autorag.ok && health.llm.ok && health.z3.ok
   return <span className={`conn ${ok ? 'ok' : 'warn'}`}><i />{ok ? 'LIVE' : 'DEGRADED'}</span>
 }
 
-function Engines({ mode, health }: { mode: Mode; health: Health | null | 'error' }) {
-  const h = mode === 'live' && health && health !== 'error' ? health : null
+function Engines({ health }: { health: Health | null | 'error' }) {
+  const h = health && health !== 'error' ? health : null
   const v = h?.autorag.version.trim()
   const rows: [string, string, boolean | undefined][] = [
     ['AutoRAG', v && v.toLowerCase() !== 'unknown' ? v.replace(/^autorag\s*/i, '') : '—', h?.autorag.ok],
@@ -315,16 +276,11 @@ function Engines({ mode, health }: { mode: Mode; health: Health | null | 'error'
 
 export const isPdf = (f: File) => /\.pdf$/i.test(f.name)
 
-export async function readLocalDoc(file: File, n: number): Promise<LocalDoc | string> {
+export function validateUpload(file: File): string | null {
   if (!/\.(pdf|md|txt)$/i.test(file.name)) return `${file.name}: PDF · TXT · MD 파일만 추가할 수 있습니다.`
-  if (isPdf(file)) {
-    if (file.size > MAX_PDF_BYTES) return `${file.name}: PDF는 20MB 이하만 추가할 수 있습니다.`
-    return { id: `LOCAL-${n}`, filename: file.name, title: file.name.replace(/\.pdf$/i, ''), text: '', pdfUrl: URL.createObjectURL(file) }
-  }
-  if (file.size > MAX_TEXT_BYTES) return `${file.name}: TXT · MD는 1MB 이하만 추가할 수 있습니다.`
-  const text = await file.text()
-  const h1 = text.match(/^#\s+(.+)$/m)?.[1].trim()
-  return { id: `LOCAL-${n}`, filename: file.name, title: h1 || file.name.replace(/\.(md|txt)$/i, ''), text }
+  if (isPdf(file) && file.size > MAX_PDF_BYTES) return `${file.name}: PDF는 20MB 이하만 추가할 수 있습니다.`
+  if (!isPdf(file) && file.size > MAX_TEXT_BYTES) return `${file.name}: TXT · MD는 1MB 이하만 추가할 수 있습니다.`
+  return null
 }
 
 /* ---------- 16px line icons ---------- */

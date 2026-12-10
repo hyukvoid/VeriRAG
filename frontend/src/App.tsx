@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getHealth, getPolicies, indexCorpus, loadPolicyText, mockPolicies, mockVerify, uploadPolicy, verify } from './api'
-import type { Health, Mode, PolicyMeta, StructuredError, VerifyResponse } from './types'
+import { getHealth, getPolicies, indexCorpus, loadPolicyText, uploadPolicy, verify } from './api'
+import type { Health, PolicyMeta, StructuredError, VerifyResponse } from './types'
 import { sum } from './format'
 import { Step1, Step2, Step3, Step4, Waiting } from './Steps'
-import { Sidebar, isPdf, readLocalDoc, type LocalDoc, type SyncState } from './Sidebar'
+import { ACCEPT, Sidebar, isPdf, validateUpload, type SyncState } from './Sidebar'
 
 // Example texts copied verbatim from API_CONTRACT.md §5.1 / §5.5.
 const EXAMPLES = [
@@ -19,10 +19,9 @@ const EXAMPLES = [
 
 const STEPS = ['AutoRAG 검색', 'Qwen IR 추출', 'Z3 수학 검증', '최종 판정'] as const
 
-type Preview = { id: string; title: string; filename: string; local?: LocalDoc }
+type Preview = { id: string; title: string; filename: string }
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>('live')
   const [query, setQuery] = useState('')
   const [includeBaseline, setIncludeBaseline] = useState(true)
   const [result, setResult] = useState<VerifyResponse | null>(null)
@@ -33,33 +32,26 @@ export default function App() {
   const [dir, setDir] = useState<1 | -1>(1)
   const [health, setHealth] = useState<Health | null | 'error'>(null)
   const [policies, setPolicies] = useState<PolicyMeta[] | 'error' | null>(null)
-  const [localDocs, setLocalDocs] = useState<LocalDoc[]>([])
   const [collapsed, setCollapsed] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [sync, setSync] = useState<SyncState>({ phase: 'idle' })
   const [uploading, setUploading] = useState<string | null>(null)
+  const [uploadOpen, setUploadOpen] = useState<null | 'new' | 'add'>(null)
   const elapsed = useElapsed(loadingSince)
 
+  // Live only: the demo console always talks to the real backend.
   const refreshPolicies = useCallback(() => {
-    if (mode === 'mock') { setPolicies(mockPolicies); return }
     getPolicies().then(setPolicies, () => setPolicies('error'))
-  }, [mode])
+  }, [])
 
-  // Mode switch: drop results so live and mock never mix (UI_SPEC §4.1).
   useEffect(() => {
-    setResult(null)
-    setError(null)
-    setStep(0)
-    setPolicies(null)
-    setSync({ phase: 'idle' })
     refreshPolicies()
-    if (mode === 'mock') { setHealth(null); return }
     const poll = () => getHealth().then(setHealth, () => setHealth('error'))
     poll()
     const t = setInterval(poll, 30_000)
     return () => clearInterval(t)
-  }, [mode, refreshPolicies])
+  }, [refreshPolicies])
 
   useEffect(() => {
     if (!toast) return
@@ -71,10 +63,6 @@ export default function App() {
     if (!q.trim() || loadingSince) return
     setError(null)
     const done = (r: VerifyResponse) => { setResult(r); setSubmitted(q); setDir(1); setStep(0) }
-    if (mode === 'mock') {
-      try { done(mockVerify(q, includeBaseline)) } catch (e) { setResult(null); setError(e as StructuredError) }
-      return
-    }
     setSubmitted(q)
     setLoadingSince(performance.now())
     try {
@@ -85,7 +73,7 @@ export default function App() {
     } finally {
       setLoadingSince(null)
     }
-  }, [query, includeBaseline, mode, loadingSince])
+  }, [query, includeBaseline, loadingSince])
 
   const go = (n: number) => {
     if (!result || n < 0 || n > 3 || n === step) return
@@ -105,7 +93,6 @@ export default function App() {
 
   // Real calls only: POST /api/index, then GET /api/policies for the fresh count.
   const runSync = async () => {
-    if (mode !== 'live') return
     setSync({ phase: 'indexing' })
     try {
       const res = await indexCorpus()
@@ -125,29 +112,22 @@ export default function App() {
 
   const onFiles = async (files: File[]) => {
     const notes: string[] = []
-    let n = localDocs.length
     let uploadedAny = false
     try {
       for (const f of files) {
-        const doc = await readLocalDoc(f, ++n)
-        if (typeof doc === 'string') { notes.push(doc); continue }
-        if (mode === 'live') {
-          // Shown only while the real request is in flight; extraction/indexing happen server-side.
-          setUploading(isPdf(f) ? `PDF 텍스트 추출 및 AutoRAG 인덱싱 중... (${f.name})` : `업로드 및 AutoRAG 인덱싱 중... (${f.name})`)
-          try {
-            await uploadPolicy(f)
-            notes.push(`${f.name} 추가 완료.`)
-            uploadedAny = true
-            if (doc.pdfUrl) URL.revokeObjectURL(doc.pdfUrl)
-            continue
-          } catch { /* endpoint missing or offline → local fallback below */ }
+        const invalid = validateUpload(f)
+        if (invalid) { notes.push(invalid); continue }
+        // Shown only while the real request is in flight; extraction/indexing happen server-side.
+        setUploading(isPdf(f) ? `PDF 텍스트 추출 및 AutoRAG 인덱싱 중... (${f.name})` : `업로드 및 AutoRAG 인덱싱 중... (${f.name})`)
+        try {
+          await uploadPolicy(f)
+          notes.push(`${f.name} 추가 완료.`)
+          uploadedAny = true
+        } catch (e) {
+          notes.push(`${f.name}: 업로드 실패 — ${(e as StructuredError).message ?? '알 수 없는 오류'}`)
         }
-        setLocalDocs((xs) => [...xs, doc])
-        notes.push(mode === 'mock'
-          ? `${f.name}: Mock 모드라 이 브라우저에만 임시 추가했습니다. 검증에는 반영되지 않습니다.`
-          : `${f.name}: 서버 업로드(POST /api/policies/upload)를 사용할 수 없어 이 브라우저에만 임시 추가했습니다.${isPdf(f) ? ' PDF 텍스트 추출·인덱싱은 수행되지 않았습니다.' : ''} 검증에는 반영되지 않습니다.`)
       }
-      if (mode === 'live' && uploadedAny) {
+      if (uploadedAny) {
         setUploading('문서 목록 갱신 중...')
         setPolicies(await getPolicies())
       }
@@ -173,17 +153,15 @@ export default function App() {
     : [{}, {}, {}, {}]
 
   return (
-    <div className={`shell ${collapsed ? 'is-collapsed' : ''} ${mode === 'mock' ? 'is-mock' : ''}`}>
+    <div className={`shell ${collapsed ? 'is-collapsed' : ''}`}>
       <Sidebar
         collapsed={collapsed}
         onToggle={() => setCollapsed((c) => !c)}
-        onNew={newVerification}
-        mode={mode}
-        setMode={setMode}
+        onNew={() => { newVerification(); if (!loadingSince) setUploadOpen('new') }}
+        onOpenUpload={() => setUploadOpen('add')}
         busy={loading}
         health={health}
         policies={policies}
-        localDocs={localDocs}
         statuses={statuses}
         onFiles={onFiles}
         onPreview={setPreview}
@@ -242,7 +220,7 @@ export default function App() {
                   {step === 0 && <Step1 policies={policies} result={result} version={version} />}
                   {step === 1 && <Step2 result={result} query={submitted} />}
                   {step === 2 && <Step3 result={result} />}
-                  {step === 3 && <Step4 result={result} mode={mode} query={submitted} onRerun={rerun} policies={Array.isArray(policies) ? policies : null} />}
+                  {step === 3 && <Step4 result={result} mode="live" query={submitted} onRerun={rerun} policies={Array.isArray(policies) ? policies : null} />}
                 </div>
               )}
             </section>
@@ -258,6 +236,7 @@ export default function App() {
       </main>
 
       {preview && <PreviewDialog doc={preview} onClose={() => setPreview(null)} />}
+      {uploadOpen && <UploadDialog fromNew={uploadOpen === 'new'} uploading={uploading} onFiles={onFiles} onClose={() => setUploadOpen(null)} />}
       {toast && <div className="toast" role="status" onClick={() => setToast(null)}>{toast}</div>}
     </div>
   )
@@ -321,12 +300,62 @@ function Hero(p: {
   )
 }
 
+function UploadDialog({ fromNew, uploading, onFiles, onClose }: {
+  fromNew: boolean
+  uploading: string | null
+  onFiles: (files: File[]) => Promise<void>
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const [over, setOver] = useState(false)
+  useEffect(() => { ref.current?.showModal() }, [])
+  const take = async (list: FileList | null) => {
+    if (!list?.length) return
+    await onFiles([...list])
+    ref.current?.close() // results are reported in the toast
+  }
+  return (
+    <dialog ref={ref} className="upload-dlg" onClose={onClose} onCancel={(e) => uploading && e.preventDefault()}
+      onClick={(e) => !uploading && e.target === ref.current && ref.current?.close()}>
+      <header>
+        <div>
+          <h2>{fromNew ? '새 검증 — 근거 문서 추가' : '문서 추가'}</h2>
+          <p className="mute">PDF · TXT · MD 파일을 문서함에 추가합니다. 추가한 문서는 AutoRAG 인덱싱 후 검증 근거로 쓰입니다.</p>
+        </div>
+        <button className="icon-btn" onClick={() => ref.current?.close()} disabled={!!uploading} aria-label="닫기">×</button>
+      </header>
+      <div
+        className={`dropzone ${over ? 'over' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setOver(true) }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files) }}
+      >
+        {uploading ? (
+          <p className="upload-status" role="status"><i aria-hidden />{uploading}</p>
+        ) : (
+          <>
+            <p className="dz-title">파일을 여기로 끌어다 놓거나</p>
+            <button className="btn-pri" onClick={() => input.current?.click()}>파일 선택</button>
+            <p className="mono mute dz-note">.pdf ≤ 20MB · .txt / .md ≤ 1MB · 여러 개 선택 가능</p>
+          </>
+        )}
+        <input ref={input} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { take(e.target.files); e.target.value = '' }} />
+      </div>
+      {fromNew && (
+        <footer>
+          <button className="btn-ghost" onClick={() => ref.current?.close()} disabled={!!uploading}>건너뛰고 질의 입력</button>
+        </footer>
+      )}
+    </dialog>
+  )
+}
+
 function PreviewDialog({ doc, onClose }: { doc: Preview; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const [text, setText] = useState<string | null>(doc.local?.text ?? null)
+  const [text, setText] = useState<string | null>(null)
   useEffect(() => {
     ref.current?.showModal()
-    if (doc.local) return
     const p = loadPolicyText(doc.filename)
     if (p) p.then(setText, () => setText(''))
     else setText('')
@@ -335,14 +364,12 @@ function PreviewDialog({ doc, onClose }: { doc: Preview; onClose: () => void }) 
     <dialog ref={ref} className="preview" onClose={onClose} onClick={(e) => e.target === ref.current && ref.current?.close()}>
       <header>
         <div>
-          <p className="mono mute">{doc.id} · {doc.filename}{doc.local && ' · 이 브라우저에만 저장됨'}</p>
+          <p className="mono mute">{doc.id} · {doc.filename}</p>
           <h2>{doc.title}</h2>
         </div>
         <button className="icon-btn" onClick={() => ref.current?.close()} aria-label="닫기">×</button>
       </header>
-      {doc.local?.pdfUrl
-        ? <object className="preview-pdf" data={doc.local.pdfUrl} type="application/pdf" aria-label={doc.filename}>PDF를 표시할 수 없습니다.</object>
-        : <pre className="preview-body">{text === null ? '불러오는 중…' : text || '원문을 찾을 수 없습니다.'}</pre>}
+      <pre className="preview-body">{text === null ? '불러오는 중…' : text || '원문 미리보기는 기본 정책 문서만 지원합니다. (업로드 문서는 검증 근거에서 확인하세요)'}</pre>
     </dialog>
   )
 }
