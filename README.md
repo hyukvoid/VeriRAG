@@ -61,9 +61,8 @@ API_CONTRACT.md     HTTP API 계약
 | DELETE | `/api/policies/{doc_id}` | 업로드 문서(`*-UPL-*`) 삭제와 전체 재인덱싱. 기본 코퍼스는 403, 없는 ID는 404 |
 | POST | `/api/index` | AutoRAG 인덱스 갱신 |
 | GET | `/api/runs/{run_id}` | 기록된 실행 결과 조회 |
-| GET | `/api/benchmark/results` | 현재는 `{"status": "not_run"}`만 반환 |
 
-응답 필드와 오류 형식은 [`API_CONTRACT.md`](API_CONTRACT.md)를 따릅니다. 업로드·삭제 엔드포인트는 아직 계약 문서에 반영되지 않았습니다.
+응답 필드와 오류 형식은 [`API_CONTRACT.md`](API_CONTRACT.md)를 따릅니다.
 
 ## 검증 시나리오
 
@@ -114,6 +113,6 @@ node --experimental-strip-types tests/format.test.ts
 
 ## 범위와 한계
 
-- `data/policies/`의 문서는 시연용 합성 데이터입니다.
-- 규정 검증(Z3) 결과는 검색·추출된 규칙 집합 안에서의 논리적 양립성 판단이며, 사실의 정확성이나 법적 승인을 보장하지 않습니다. 검색되지 않은 규정은 반영되지 않을 수 있습니다.
-- 검증 1회에 LLM 호출이 여러 번 포함되어 보통 1~2분이 걸립니다.
+- `data/policies/`에는 사내 규정·이메일·메신저로 구성된 벤치마크 데이터셋이 들어 있으며, 사용자 문서(PDF · TXT · MD)를 업로드해 바로 검증할 수 있습니다.
+- Z3 검증은 검색·추출된 규정 집합 안에서 조건들이 함께 성립하는지와 충족 가능한 대안을 계산합니다. 결과는 최종 결재 판단을 돕는 근거 자료로 사용합니다.
+- LLM 단일 응답과 달리 근거 검색(AutoRAG), 조건 구조화(Qwen), 형식 검증(Z3)을 차례로 수행하므로 케이스당 수십 초에서 1분 내외가 걸립니다.
