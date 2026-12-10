@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getHealth, getPolicies, indexCorpus, loadPolicyText, uploadPolicy, verify } from './api'
+import { deletePolicy, getHealth, getPolicies, indexCorpus, loadPolicyText, uploadPolicy, verify } from './api'
 import type { Health, PolicyMeta, StructuredError, VerifyResponse } from './types'
 import { sum } from './format'
 import { Step1, Step2, Step3, Step4, Waiting } from './Steps'
+import { Summary, saveReport } from './Summary'
 import { ACCEPT, Sidebar, isPdf, validateUpload, type SyncState } from './Sidebar'
 
 // Example texts copied verbatim from API_CONTRACT.md §5.1 / §5.5 and data/DEMO_PROMPTS.md (scenario 3).
@@ -30,6 +31,7 @@ export default function App() {
   const [includeBaseline, setIncludeBaseline] = useState(true)
   const [result, setResult] = useState<VerifyResponse | null>(null)
   const [submitted, setSubmitted] = useState('')
+  const [submittedBaseline, setSubmittedBaseline] = useState(true)
   const [error, setError] = useState<StructuredError | null>(null)
   const [loadingSince, setLoadingSince] = useState<number | null>(null)
   const [step, setStep] = useState(0)
@@ -42,6 +44,7 @@ export default function App() {
   const [sync, setSync] = useState<SyncState>({ phase: 'idle' })
   const [uploading, setUploading] = useState<string | null>(null)
   const [uploadOpen, setUploadOpen] = useState<null | 'new' | 'add'>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)
   const elapsed = useElapsed(loadingSince)
 
   // Live only: the demo console always talks to the real backend.
@@ -68,6 +71,7 @@ export default function App() {
     setError(null)
     const done = (r: VerifyResponse) => { setResult(r); setSubmitted(q); setDir(1); setStep(0) }
     setSubmitted(q)
+    setSubmittedBaseline(includeBaseline)
     setLoadingSince(performance.now())
     try {
       done(await verify(q, includeBaseline))
@@ -143,6 +147,25 @@ export default function App() {
     setToast(notes.join('\n'))
   }
 
+  const onDelete = async (doc: PolicyMeta) => {
+    if (deleting || loadingSince) return
+    if (!window.confirm(`'${doc.title}' (${doc.id}) 문서를 삭제할까요?\n파일과 인덱스에서 제거되며 되돌릴 수 없습니다.`)) return
+    setDeleting(doc.id)
+    try {
+      await deletePolicy(doc.id)
+      // A result that used this document is no longer reproducible: clear it rather than show stale evidence.
+      const used = result?.policy_statuses.some((s) => s.doc_id === doc.id && s.status !== 'UNUSED')
+      if (used) { setResult(null); setStep(0) }
+      if (preview?.id === doc.id) setPreview(null)
+      setPolicies(await getPolicies())
+      setToast(`${doc.title} 삭제 완료.${used ? ' 이 문서를 근거로 한 검증 결과를 초기화했습니다.' : ''}`)
+    } catch (e) {
+      setToast(`${doc.title} 삭제 실패 — ${(e as StructuredError).message ?? '알 수 없는 오류'}`)
+    } finally {
+      setDeleting(null)
+    }
+  }
+
   const statuses = useMemo(() => new Map((result?.policy_statuses ?? []).map((s) => [s.doc_id, s])), [result])
   const loading = loadingSince !== null
   const version = health && health !== 'error' && health.autorag.version.toLowerCase() !== 'unknown' ? health.autorag.version : null
@@ -172,6 +195,8 @@ export default function App() {
         sync={sync}
         onSync={runSync}
         uploading={uploading}
+        deleting={deleting}
+        onDelete={onDelete}
       />
 
       <main className="main">
@@ -186,10 +211,15 @@ export default function App() {
           />
         ) : (
           <div className="pipeline-view">
-            <header className="run-head">
-              <p className="run-query" title={submitted}>{submitted}</p>
-              <button className="btn-ghost" onClick={editQuery} disabled={loading}>질의 수정</button>
-            </header>
+            <Summary
+              result={result}
+              loading={loading}
+              elapsed={elapsed}
+              baselineRequested={submittedBaseline}
+              query={submitted}
+              onEdit={editQuery}
+              onSave={() => result && saveReport(result, submitted)}
+            />
             <nav className="stepper" role="tablist" aria-label="검증 파이프라인">
               {STEPS.map((name, i) => {
                 const m = stepMeta[i]
@@ -224,7 +254,7 @@ export default function App() {
                   {step === 0 && <Step1 policies={policies} result={result} version={version} />}
                   {step === 1 && <Step2 result={result} query={submitted} />}
                   {step === 2 && <Step3 result={result} />}
-                  {step === 3 && <Step4 result={result} mode="live" query={submitted} onRerun={rerun} policies={Array.isArray(policies) ? policies : null} />}
+                  {step === 3 && <Step4 result={result} query={submitted} onRerun={rerun} policies={Array.isArray(policies) ? policies : null} />}
                 </div>
               )}
             </section>
@@ -341,7 +371,7 @@ function UploadDialog({ fromNew, uploading, onFiles, onClose }: {
           <>
             <p className="dz-title">파일을 여기로 끌어다 놓거나</p>
             <button className="btn-pri" onClick={() => input.current?.click()}>파일 선택</button>
-            <p className="mono mute dz-note">.pdf ≤ 20MB · .txt / .md ≤ 1MB · 여러 개 선택 가능</p>
+            <p className="mono mute dz-note">.pdf ≤ 10MB · .txt / .md ≤ 1MB · 여러 개 선택 가능</p>
           </>
         )}
         <input ref={input} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { take(e.target.files); e.target.value = '' }} />

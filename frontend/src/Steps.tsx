@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { ConflictGraph, GraphLegend, Inspector, type FocusTarget } from './ConflictGraph'
 import { ConstraintBar } from './ConstraintBar'
-import type { Mode, PolicyMeta, PolicyStatusKind, VerifyResponse } from './types'
+import type { PolicyMeta, PolicyStatusKind, VerifyResponse } from './types'
 import { formatKrw, formatRange, sum } from './format'
 
 function StepHead({ n, title, meta }: { n: number; title: string; meta?: ReactNode }) {
@@ -95,6 +95,8 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
                   <span className="mono">R{s.round}</span> {s.trigger === 'initial' ? '초기 검색' : s.trigger === 'unsat_core_conflict' ? 'UNSAT core 기반 재검색' : '근거 보강 검색'}
                   <span className="mono mute"> · {s.elapsed_ms} ms</span>
                 </p>
+                <details className="fold">
+                  <summary>실행 커맨드 · 검색 점수 ({s.hits.length}건)</summary>
                 <Code text={s.command} terminal />
                 <p className="mono mute round-q">query: {s.query}</p>
                 <table className="tbl">
@@ -110,6 +112,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
                     ))}
                   </tbody>
                 </table>
+                </details>
               </div>
             ))}
           </section>
@@ -152,7 +155,10 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
                 <div><dt>llm_ms</dt><dd>{c.latency_ms.toLocaleString()}</dd></div>
                 <div><dt>tokens</dt><dd>{c.input_tokens ?? '—'} in / {c.output_tokens ?? '—'} out</dd></div>
               </dl>
-              <Code text={JSON.stringify(c.extracted_ir, null, 2)} />
+              <details className="fold">
+                <summary>추출 IR JSON ({c.extracted_ir.length}개 항목)</summary>
+                <Code text={JSON.stringify(c.extracted_ir, null, 2)} />
+              </details>
             </div>
           ))}
         </section>
@@ -207,7 +213,8 @@ export function Step3({ result }: { result: VerifyResponse }) {
               </ul>
             </>
           )}
-          <h3 className="sub">단계별 검사</h3>
+          <details className="fold">
+            <summary>Z3 단계별 검사 로그 ({trace.length}단계)</summary>
           <table className="tbl">
             <thead><tr><th>stage</th><th>branch</th><th>status</th><th className="num">ms</th></tr></thead>
             <tbody>
@@ -221,10 +228,16 @@ export function Step3({ result }: { result: VerifyResponse }) {
               ))}
             </tbody>
           </table>
+          </details>
         </section>
         <section>
           <h3 className="sub">SMT-LIB2</h3>
-          {z.smt2 ? <Code text={z.smt2} tall /> : <p className="mute">응답에 z3_analysis.smt2가 없습니다.</p>}
+          {z.smt2 ? (
+            <details className="fold">
+              <summary>SMT-LIB2 원문 보기 ({z.smt2.split('\n').length}줄)</summary>
+              <Code text={z.smt2} tall />
+            </details>
+          ) : <p className="mute">응답에 z3_analysis.smt2가 없습니다.</p>}
         </section>
       </div>
     </>
@@ -233,60 +246,21 @@ export function Step3({ result }: { result: VerifyResponse }) {
 
 /* ---------------- Step 4 — Verdict ---------------- */
 
-const TONE = { REJECTED: 'REJECTED', CONDITIONAL_APPROVAL: 'CONDITIONAL_APPROVAL', APPROVED: 'APPROVED' } as const
-
-export function Step4({ result: r, mode, query, onRerun, policies }: { result: VerifyResponse; mode: Mode; query: string; onRerun: (q: string) => void; policies: PolicyMeta[] | null }) {
+export function Step4({ result: r, query, onRerun, policies }: { result: VerifyResponse; query: string; onRerun: (q: string) => void; policies: PolicyMeta[] | null }) {
   const [focus, setFocus] = useState<FocusTarget>('z3')
   const z = r.z3_analysis
   const cf = z.counterfactual
   const repair = r.execution_logs.z3_trace.find((t) => t.stage === 'repair')
-  const b = r.baseline_llm
   // The user's own edit, offered as one click: only when the server's alternative is a commitment change and the query states 월간.
   const annualQuery = cf.available && cf.suggested_change?.includes('is_annual_commitment') && query.includes('월간')
     ? (query.includes('월간 단기 약정') ? query.replace('월간 단기 약정', '연간 약정') : query.replace('월간', '연간'))
     : null
 
-  const save = () => {
-    const report = {
-      report_type: 'verirag_audit_report',
-      exported_at: new Date().toISOString(),
-      run_id: r.run_id,
-      run_mode: r.run_mode,
-      as_of_date: r.as_of_date,
-      query,
-      verdict: r.verdict,
-      ssot_verdict: r.ssot_verdict,
-      verdict_label: r.verdict_label,
-      summary: r.summary,
-      scope_notice: r.scope_notice,
-      cited_clauses: r.evidence_cards.map(({ doc_id, clause, excerpt, highlight_tag, evidence_id }) => ({ doc_id, clause, excerpt, highlight_tag, evidence_id })),
-      z3_status: z.status,
-      unsat_core: z.unsat_core,
-      smt2: z.smt2 ?? null,
-    }
-    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
-    const a = Object.assign(document.createElement('a'), { href: url, download: `verirag-audit-${r.run_id}.json` })
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
   return (
     <>
-      <section className={`verdict v-${TONE[r.verdict]}`}>
-        <div className="v-top">
-          <p className="mono v-code">{r.verdict} · Z3 {z.status} · SSOT {r.ssot_verdict}</p>
-          {mode === 'mock' && <span className="mock-flag">MOCK</span>}
-        </div>
-        <h1>
-          {r.ssot_verdict === 'INDETERMINATE' && <span className="v-hold">판단 보류 </span>}
-          {r.verdict_label}
-        </h1>
-        <p className="prose v-summary">{r.summary}</p>
-        <div className="v-foot">
-          <p className="v-scope">{r.scope_notice}</p>
-          <button className="btn-sec" onClick={save}>감사 리포트 저장 (.json)</button>
-        </div>
-      </section>
+      <StepHead n={4} title="최종 판정 근거" meta={`${r.verdict} · Z3 ${z.status} · SSOT ${r.ssot_verdict}`} />
+      <p className="prose lead">{r.summary}</p>
+      <p className="caption scope">{r.scope_notice}</p>
 
       <section className="arch" aria-label="충돌 구조">
         <div className="arch-graph">
@@ -336,30 +310,6 @@ export function Step4({ result: r, mode, query, onRerun, policies }: { result: V
         </section>
       </div>
 
-      <div className="cols">
-        <section>
-          <h3 className="sub">일반 Qwen <span className="mono mute">plain_llm_rag</span></h3>
-          {b ? (
-            <>
-              <p className="c-verdict">{b.verdict_label}</p>
-              <blockquote className="prose quote">{b.answer}</blockquote>
-              {b.hallucination_note ? (
-                <div className="halluc"><strong>오류 탐지</strong><p className="prose">{b.hallucination_note}</p></div>
-              ) : (
-                <p className="mute">오류 없음</p>
-              )}
-              <p className="mono mute">{b.used_model} · {b.latency_ms.toLocaleString()} ms</p>
-            </>
-          ) : (
-            <p className="mute">일반 LLM 비교 미포함</p>
-          )}
-        </section>
-        <section>
-          <h3 className="sub">VeriRAG <span className="mono mute">AutoRAG + Z3</span></h3>
-          <p className={`c-verdict tone-${r.verdict}`}>{r.verdict_label}</p>
-          <p className="prose">{r.summary}</p>
-        </section>
-      </div>
     </>
   )
 }

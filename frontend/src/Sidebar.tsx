@@ -9,7 +9,7 @@ export type SyncState =
   | { phase: 'error'; message: string }
 
 const MAX_TEXT_BYTES = 1_000_000
-const MAX_PDF_BYTES = 20_000_000
+const MAX_PDF_BYTES = 10 * 1024 * 1024 // backend MAX_UPLOAD_BYTES
 export const ACCEPT = '.pdf,.txt,.md'
 const TAG: Partial<Record<PolicyStatus['status'], string>> = { CONFLICT: '충돌', CITED: '인용', RE_SEARCHED: '재검색' }
 
@@ -53,6 +53,8 @@ interface Props {
   sync: SyncState
   onSync: () => void
   uploading: string | null
+  deleting: string | null
+  onDelete: (doc: PolicyMeta) => void
 }
 
 export function Sidebar(p: Props) {
@@ -68,7 +70,7 @@ export function Sidebar(p: Props) {
     return (
       <aside className="side collapsed" aria-label="사이드바">
         <button className="icon-btn" onClick={p.onToggle} aria-label="사이드바 펼치기" title="사이드바 펼치기">›</button>
-        <img src="/veriRAG_Favicon.jpg" alt="VeriRAG" className="side-logo" />
+        <img src="/veriRAG_logo_128.png" alt="VeriRAG" className="side-logo" />
         <button className="icon-btn" onClick={p.onNew} aria-label="새 검증" title="새 검증">+</button>
       </aside>
     )
@@ -89,7 +91,7 @@ export function Sidebar(p: Props) {
     <aside className="side" aria-label="사이드바">
       <div className="side-top">
         <div className="side-brand">
-          <img src="/veriRAG_Favicon.jpg" alt="" className="side-logo" />
+          <img src="/veriRAG_logo_128.png" alt="" className="side-logo" />
           <span>VeriRAG</span>
           <button className="icon-btn" onClick={p.onToggle} aria-label="사이드바 접기" title="사이드바 접기">‹</button>
         </div>
@@ -181,7 +183,7 @@ export function Sidebar(p: Props) {
                 {open && (
                   <ul className="doc-list">
                     {items.length === 0 && <li className="mute lib-note">문서 없음</li>}
-                    {items.map((d) => <DocRow key={d.id} d={d} s={p.statuses.get(d.id)} onPreview={p.onPreview} />)}
+                    {items.map((d) => <DocRow key={d.id} d={d} s={p.statuses.get(d.id)} onPreview={p.onPreview} deleting={p.deleting} busy={p.busy} onDelete={p.onDelete} />)}
                   </ul>
                 )}
               </div>
@@ -199,20 +201,45 @@ export function Sidebar(p: Props) {
   )
 }
 
-function DocRow({ d, s, onPreview }: { d: PolicyMeta; s?: PolicyStatus; onPreview: Props['onPreview'] }) {
+// Mirrors backend is_uploaded_doc_id: only uploaded documents can be deleted.
+export const isUploadedDoc = (id: string) => /^(POL|APR|MSG)-UPL-\d{3}(-\d+)?$/.test(id)
+
+function DocRow({ d, s, onPreview, deleting, busy, onDelete }: {
+  d: PolicyMeta
+  s?: PolicyStatus
+  onPreview: Props['onPreview']
+  deleting: string | null
+  busy: boolean
+  onDelete: Props['onDelete']
+}) {
+  const removable = isUploadedDoc(d.id)
+  const removing = deleting === d.id
   const blocked = d.authority_tier === 'INFORMAL_EMAIL_CHAT' && s?.status === 'CONFLICT'
   const tag = blocked ? '차단' : s && TAG[s.status]
   const key = blocked ? 'BLOCKED' : s?.status
   return (
-    <li>
-      <button className={`doc ${s && !tag ? 'dim' : ''}`} onClick={() => onPreview(d)} title={d.title}>
+    <li className={`doc-row ${removing ? 'removing' : ''}`}>
+      <button className={`doc ${s && !tag ? 'dim' : ''}`} onClick={() => onPreview(d)} title={d.title} disabled={removing}>
         <span className={`dot ${tag ? `dot-${key}` : ''}`} aria-hidden />
         <span className="doc-main">
           <span className="doc-name">{d.title}</span>
           <span className="mono doc-code">{d.id}</span>
         </span>
-        {tag && <span className={`doc-tag tag-${key}`}>{tag}</span>}
+        {removing ? <span className="doc-tag tag-local">삭제 중…</span> : tag && <span className={`doc-tag tag-${key}`}>{tag}</span>}
       </button>
+      {removable && (
+        <button
+          className="doc-del"
+          onClick={() => onDelete(d)}
+          disabled={!!deleting || busy}
+          aria-label={`${d.title} 삭제`}
+          title="업로드한 문서 삭제"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden>
+            <path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 9h6.6l.7-9M6.8 7v4.5M9.2 7v4.5" />
+          </svg>
+        </button>
+      )}
     </li>
   )
 }
@@ -278,7 +305,7 @@ export const isPdf = (f: File) => /\.pdf$/i.test(f.name)
 
 export function validateUpload(file: File): string | null {
   if (!/\.(pdf|md|txt)$/i.test(file.name)) return `${file.name}: PDF · TXT · MD 파일만 추가할 수 있습니다.`
-  if (isPdf(file) && file.size > MAX_PDF_BYTES) return `${file.name}: PDF는 20MB 이하만 추가할 수 있습니다.`
+  if (isPdf(file) && file.size > MAX_PDF_BYTES) return `${file.name}: PDF는 10MB 이하만 추가할 수 있습니다.`
   if (!isPdf(file) && file.size > MAX_TEXT_BYTES) return `${file.name}: TXT · MD는 1MB 이하만 추가할 수 있습니다.`
   return null
 }

@@ -177,6 +177,44 @@ def register_uploaded_policy(
     return ManifestEntry.model_validate(new_record)
 
 
+UPLOADED_ID_RE = re.compile(r"^(POL|APR|MSG)-UPL-\d{3}(-\d+)?$")
+
+
+def is_uploaded_doc_id(doc_id: str) -> bool:
+    """Only documents created via POST /api/policies/upload are deletable; the base corpus is protected."""
+    return bool(UPLOADED_ID_RE.match(doc_id))
+
+
+def remove_uploaded_policy(doc_id: str) -> dict:
+    """Delete an uploaded policy: its file under POLICY_DIR and its manifest.json record.
+
+    Raises KeyError if the id is unknown, PermissionError if it is not an uploaded document.
+    """
+    raw = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    policies: list[dict] = list(raw.get("policies", []))
+    record = next((p for p in policies if p.get("id") == doc_id), None)
+    if record is None:
+        raise KeyError(doc_id)
+    if not is_uploaded_doc_id(doc_id):
+        raise PermissionError(doc_id)
+
+    target = (POLICY_DIR / str(record.get("filename", ""))).resolve()
+    if POLICY_DIR.resolve() not in target.parents:
+        raise ValueError("Invalid policy path outside POLICY_DIR")
+
+    raw["policies"] = [p for p in policies if p.get("id") != doc_id]
+    MANIFEST_PATH.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    file_removed = False
+    if target.is_file():
+        target.unlink()
+        file_removed = True
+    clear_manifest_caches()
+    return {"record": record, "file_removed": file_removed}
+
+
 def normalize_quote_preserving_tokens(text: str) -> str:
     """Normalize markdown emphasis and whitespace while preserving digits, operators, units, and negations."""
     s = text.replace("\r\n", "\n")

@@ -41,6 +41,10 @@ export function loadPolicyText(filename: string): Promise<string> | null {
   const key = Object.keys(RAW).find((k) => k.endsWith(`/${filename}`))
   return key ? RAW[key]() : null
 }
+// Uploaded documents only (backend refuses base-corpus ids with 403); full AutoRAG re-index runs server-side.
+export const deletePolicy = (docId: string) =>
+  call<{ doc_id: string; deleted: boolean; indexed_count: number; index_ok: boolean }>(`/api/policies/${encodeURIComponent(docId)}`, { method: 'DELETE' })
+
 export const getPolicies = () => call<{ policies: PolicyMeta[] }>('/api/policies').then((b) => b.policies)
 export const verify = (query: string, include_baseline: boolean) =>
   call<VerifyResponse>('/api/verify', {

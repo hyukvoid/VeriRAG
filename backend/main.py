@@ -32,6 +32,7 @@ from backend.manifest import (
     get_policy_meta_list,
     load_manifest,
     register_uploaded_policy,
+    remove_uploaded_policy,
 )
 from backend.models import (
     AutoRAGHealth,
@@ -82,7 +83,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
@@ -182,6 +183,38 @@ async def list_policies() -> PoliciesResponse:
 
 ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md"}
 ALLOWED_AUTHORITY_TIERS = {"OFFICIAL_POLICY", "FORMAL_WAIVER", "INFORMAL_EMAIL_CHAT"}
+
+
+@app.delete("/api/policies/{doc_id}")
+async def delete_policy(doc_id: str):
+    """Delete an uploaded policy (file + manifest record) and fully re-index AutoRAG so it can no longer be retrieved."""
+    try:
+        removed = remove_uploaded_policy(doc_id)
+    except KeyError:
+        return _error_response(404, "NOT_FOUND", f"Policy '{doc_id}' not found", "LOOKUP", retriable=False)
+    except PermissionError:
+        return _error_response(
+            403,
+            "INVALID_INPUT",  # StructuredError codes are a closed set (API_CONTRACT §1.1); HTTP 403 carries the meaning
+            f"Policy '{doc_id}' is part of the base corpus; only uploaded documents (*-UPL-*) can be deleted",
+            "VALIDATING",
+            retriable=False,
+        )
+    except ValueError as exc:
+        return _error_response(400, "INVALID_INPUT", str(exc), "VALIDATING", retriable=False)
+
+    # Full rebuild (force) so stale chunks/embeddings of the deleted file are dropped from the AutoRAG index
+    index_diag = await autorag_client.refresh_index(full=True)
+    record = removed["record"]
+    return {
+        "doc_id": record.get("id"),
+        "filename": record.get("filename"),
+        "deleted": True,
+        "file_removed": removed["file_removed"],
+        "indexed_count": len(load_manifest()),
+        "index_ok": bool(index_diag.get("ok", True)),
+        "index_elapsed_ms": index_diag.get("elapsed_ms"),
+    }
 
 
 @app.post("/api/policies/upload", response_model=PolicyUploadResponse)
@@ -317,7 +350,10 @@ async def verify(req: VerifyRequestIn):
             retriable=True,
         )
     except RuntimeError as exc:
+        import sys
+
         msg = str(exc)
+        print(f"[POST /api/verify RuntimeError] {msg}", file=sys.stderr, flush=True)
         if "autorag" in msg.lower():
             return _error_response(500, "RETRIEVAL_FAILED", msg, "RETRIEVING", retriable=True)
         if "model" in msg.lower() or "extraction" in msg.lower():
