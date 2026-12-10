@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 models for VeriRAG HTTP API (API_CONTRACT.md v1.1 SSOT) and Generic Typed IR."""
+"""Strict Pydantic v2 models for VeriRAG HTTP API (API_CONTRACT.md v1.1 SSOT) and Generic Constraint AST."""
 
 from __future__ import annotations
 
@@ -95,8 +95,17 @@ class PoliciesResponse(BaseModel):
     policies: list[PolicyMeta]
 
 
+class PolicyUploadResponse(BaseModel):
+    doc_id: str
+    filename: str
+    title: str
+    authority_tier: AuthorityTier
+    indexed_count: int
+    index_ok: bool = True
+
+
 # ============================================================================
-# 3. Verify Request & Response Models (API_CONTRACT.md §4)
+# 3. Verify Request & Response Models (API_CONTRACT.md §4 — 100% Preserved)
 # ============================================================================
 
 class VerifyRequestIn(BaseModel):
@@ -207,7 +216,7 @@ class AutoRAGStep(BaseModel):
 
 
 class LLMCallLog(BaseModel):
-    purpose: Literal["request_parsing", "rule_extraction", "baseline_answer"]
+    purpose: Literal["request_parsing", "rule_extraction", "baseline_answer", "ast_self_repair"]
     used_model: str
     fallback_triggered: bool
     latency_ms: int
@@ -251,155 +260,205 @@ class VerifyResponse(BaseModel):
 
 
 # ============================================================================
-# 4. Generic Typed IR Models (Zero-Hardcoding Internal Domain IR)
+# 4. Domain-Agnostic Constraint AST Schema (Zero Domain Hardcoding, Zero eval())
 # ============================================================================
 
-ApprovalSource = Literal[
-    "ciso_written_electronic",
-    "department_head_email",
-    "messenger_chat",
-    "verbal_consensus",
-    "none",
-    "unknown",
+ASTOp = Literal[
+    "and",
+    "or",
+    "not",
+    "implies",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "sum",
+    "ite",
+    "var",
+    "const",
+]
+
+ASTAuthority = Literal["OFFICIAL", "FORMAL_WAIVER", "INFORMAL"]
+ASTVarType = Literal["Int", "Real", "Bool", "String"]
+ASTVarRole = Literal["none", "primary_limit", "primary_cost", "unknown_condition"]
+ASTProvenance = Literal[
+    "user_request",
+    "official_document",
+    "formal_waiver",
+    "informal_document",
+    "derived",
 ]
 
 
-class RequestIR(BaseModel):
-    """Generic structured facts extracted from user query (no scenario-specific fields)."""
+class ASTNode(BaseModel):
+    """Whitelisted recursive constraint AST node compiled directly to Z3 expressions."""
 
-    region: Optional[Literal["overseas", "domestic", "unknown"]] = None
-    is_overseas_region: Optional[bool] = None
-    billing_cycle: Optional[Literal["monthly", "annual", "unknown"]] = None
-    is_annual_commitment: Optional[bool] = None
-    requested_retention_days: Optional[int] = None
-    daily_records: Optional[int] = None
-    base_monthly_infra_krw: Optional[int] = None
-    split_amounts_krw: list[int] = Field(default_factory=list)
-    has_pii: Optional[bool] = None
-    is_encrypted: Optional[bool] = None
-    is_ai_service: Optional[bool] = None
-    is_marketing_dept: Optional[bool] = None
-    has_kr_mirroring: Optional[bool] = None
-    approval_source: Optional[ApprovalSource] = None
-    waiver_valid_until: Optional[str] = None
-    waiver_is_expired: Optional[bool] = None
-    referenced_ids: list[str] = Field(default_factory=list)
-    search_keywords: list[str] = Field(default_factory=list)
-
-
-RuleKind = Literal[
-    "min_retention",
-    "max_retention",
-    "overseas_conditional_exception",
-    "audit_threshold",
-    "billing_formula",
-    "billing_amendment",
-    "waiver_extension",
-    "authority_requirement",
-    "split_billing_aggregation",
-]
-
-
-class GenericRuleIR(BaseModel):
-    """Generic typed policy rule extracted from a document chunk/text."""
-
-    rule_kind: RuleKind
-    clause_id: str
-    raw_quote: str
-    condition_flags: list[str] = Field(default_factory=list)
-    operator: Optional[Literal["gte", "lte", "gt", "lt", "eq"]] = None
-    threshold_days: Optional[int] = None
-    threshold_krw: Optional[int] = None
-    threshold_records: Optional[int] = None
-    storage_rate_krw_per_million: Optional[int] = None
-    annual_discount_pct: Optional[int] = None
-    base_credit_krw: Optional[int] = None
-    monthly_credit_krw: Optional[int] = None
-    monthly_credit_ratio_pct: Optional[int] = None
-    override_targets: list[str] = Field(default_factory=list)
-    effective_from: Optional[str] = None
-    valid_until: Optional[str] = None
-    requires_kr_mirroring: Optional[bool] = None
-    requires_formal_ciso_approval: Optional[bool] = None
-    highlight_tag: Literal["CONFLICT", "SUPPORT", "AMENDMENT", "CONDITION"] = "SUPPORT"
-
-
-class DocumentFactIR(BaseModel):
-    """Fact asserted inside a retrieved document (e.g., email/chat/waiver)."""
-
-    field: Literal[
-        "is_overseas_region",
-        "is_annual_commitment",
-        "requested_retention_days",
-        "daily_records",
-        "base_monthly_infra_krw",
-        "split_amounts_krw",
-        "has_pii",
-        "is_encrypted",
-        "is_ai_service",
-        "is_marketing_dept",
-        "has_kr_mirroring",
-        "approval_source",
-        "waiver_valid_until",
-        "waiver_is_expired",
-    ]
+    op: ASTOp
+    args: list[ASTNode] = Field(default_factory=list)
+    name: Optional[str] = None
     value: Optional[Any] = None
-    bool_value: Optional[bool] = None
-    int_value: Optional[int] = None
-    int_list_value: Optional[list[int]] = None
-    str_value: Optional[str] = None
-    clause_id: str
-    raw_quote: str
 
     @model_validator(mode="before")
     @classmethod
-    def _coerce_generic_value(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "value" in data and data["value"] is not None:
-            v = data["value"]
-            patched = dict(data)
-            if isinstance(v, bool) and patched.get("bool_value") is None:
-                patched["bool_value"] = v
-            elif isinstance(v, int) and not isinstance(v, bool) and patched.get("int_value") is None:
-                patched["int_value"] = v
-            elif isinstance(v, list) and patched.get("int_list_value") is None:
-                patched["int_list_value"] = [int(x) for x in v if isinstance(x, (int, float))]
-            elif isinstance(v, str) and patched.get("str_value") is None:
-                patched["str_value"] = v
-            return patched
+    def _normalize_shorthand(cls, data: Any) -> Any:
+        # Gracefully accept bare scalar constants inside args or {"var": "x"} / {"const": 5} shorthand
+        if isinstance(data, (bool, int, float, str)):
+            return {"op": "const", "value": data, "args": []}
+        if isinstance(data, dict):
+            if "op" not in data:
+                if "var" in data and isinstance(data["var"], str):
+                    return {"op": "var", "name": data["var"], "args": []}
+                if "const" in data:
+                    return {"op": "const", "value": data["const"], "args": []}
+            # Normalize operator aliases
+            op_val = data.get("op")
+            if isinstance(op_val, str):
+                alias_map = {
+                    "eq": "==",
+                    "neq": "!=",
+                    "ne": "!=",
+                    "lt": "<",
+                    "lte": "<=",
+                    "le": "<=",
+                    "gt": ">",
+                    "gte": ">=",
+                    "ge": ">=",
+                    "add": "+",
+                    "sub": "-",
+                    "mul": "*",
+                    "div": "/",
+                    "if": "ite",
+                }
+                low = op_val.strip().lower()
+                if low in alias_map:
+                    patched = dict(data)
+                    patched["op"] = alias_map[low]
+                    return patched
+                if low != op_val and low in {
+                    "and", "or", "not", "implies", "sum", "ite", "var", "const"
+                }:
+                    patched = dict(data)
+                    patched["op"] = low
+                    return patched
         return data
 
 
-class DocumentExtractionIR(BaseModel):
-    """Output of Qwen rule + fact extraction for a single document."""
+ASTNode.model_rebuild()
+
+
+class ASTVariable(BaseModel):
+    """Generic typed decision/fact variable in the unified Constraint AST."""
+
+    name: str
+    type: ASTVarType
+    value: Optional[Any] = None
+    mutable: bool = False
+    role: ASTVarRole = "none"
+    provenance: ASTProvenance = "user_request"
+    description: str = ""
+
+    @field_validator("provenance", mode="before")
+    @classmethod
+    def _normalize_provenance(cls, v: Any) -> str:
+        s = str(v or "user_request").strip().lower()
+        if s in ("user_request", "official_document", "formal_waiver", "informal_document", "derived"):
+            return s
+        if "informal" in s or "email" in s or "chat" in s or "kakao" in s or "memo" in s:
+            return "informal_document"
+        if "waiver" in s or "approval" in s:
+            return "formal_waiver"
+        if "official" in s or "policy" in s:
+            return "official_document"
+        if "deriv" in s or "calc" in s or "comput" in s:
+            return "derived"
+        return "user_request"
+
+
+class ASTFact(BaseModel):
+    """Factual constraint asserted from user request or operational evidence."""
+
+    id: str
+    source_doc: str = "user_request"
+    clause: str = "요청 원문"
+    raw_quote: str = ""
+    authority: ASTAuthority = "OFFICIAL"
+    expr: ASTNode
+    summary: str = ""
+
+    @field_validator("authority", mode="before")
+    @classmethod
+    def _normalize_auth(cls, v: Any) -> str:
+        s = str(v or "OFFICIAL").strip().upper()
+        if "WAIVER" in s:
+            return "FORMAL_WAIVER"
+        if "INFORMAL" in s or "EMAIL" in s or "CHAT" in s:
+            return "INFORMAL"
+        return "OFFICIAL"
+
+
+class ASTRule(BaseModel):
+    """Normative policy rule, formal defeasible waiver, or informal directive constraint."""
+
+    id: str
+    doc_id: str
+    clause: str
+    raw_quote: str = ""
+    authority: ASTAuthority = "OFFICIAL"
+    expr: ASTNode
+    when: Optional[ASTNode] = None
+    overrides: list[str] = Field(default_factory=list)
+    effective_from: Optional[str] = None
+    valid_until: Optional[str] = None
+    highlight_tag: Literal["CONFLICT", "SUPPORT", "AMENDMENT", "CONDITION"] = "SUPPORT"
+    summary: str = ""
+
+    @field_validator("authority", mode="before")
+    @classmethod
+    def _normalize_auth(cls, v: Any) -> str:
+        s = str(v or "OFFICIAL").strip().upper()
+        if "WAIVER" in s:
+            return "FORMAL_WAIVER"
+        if "INFORMAL" in s or "EMAIL" in s or "CHAT" in s:
+            return "INFORMAL"
+        return "OFFICIAL"
+
+    @field_validator("highlight_tag", mode="before")
+    @classmethod
+    def _normalize_tag(cls, v: Any) -> str:
+        s = str(v or "SUPPORT").strip().upper()
+        return s if s in ("CONFLICT", "SUPPORT", "AMENDMENT", "CONDITION") else "SUPPORT"
+
+
+class DocAssessment(BaseModel):
+    """Verifier scope assessment for each retrieved document."""
 
     doc_id: str
     is_in_scope: bool
-    scope_reason: str
-    rules: list[GenericRuleIR] = Field(default_factory=list)
-    document_facts: list[DocumentFactIR] = Field(default_factory=list)
+    reason: str = ""
 
 
-class ValidatedRule(GenericRuleIR):
-    """Rule verified against verbatim/normalized document quote and manifest authority."""
+class UnifiedConstraintAST(BaseModel):
+    """Complete domain-agnostic Constraint AST synthesized across all retrieved documents + user query."""
 
-    tracking_id: str
-    doc_id: str
-    title: str
-    authority_tier: AuthorityTier
-    approves_exceptions: bool
-    evidence_id: str
-    quote_verified: bool
-    effective_active: bool = True
+    doc_assessments: list[DocAssessment] = Field(default_factory=list)
+    variables: list[ASTVariable] = Field(default_factory=list)
+    facts: list[ASTFact] = Field(default_factory=list)
+    rules: list[ASTRule] = Field(default_factory=list)
+    missing_doc_queries: list[str] = Field(default_factory=list)
+    search_keywords: list[str] = Field(default_factory=list)
 
-
-class ValidatedFact(BaseModel):
-    """Fact with provenance and authority tier."""
-
-    field: str
-    value: Any
-    provenance: Literal["user_request", "official_document", "formal_waiver", "informal_document"]
-    doc_id: Optional[str] = None
-    clause_id: Optional[str] = None
-    raw_quote: Optional[str] = None
-    authority_tier: Optional[AuthorityTier] = None
-    validation_status: Literal["VALID", "REJECTED_QUOTE", "UNTRUSTED_AUTHORITY"] = "VALID"
+    @model_validator(mode="before")
+    @classmethod
+    def _unwrap_envelope(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "variables" not in data and "rules" not in data:
+            if len(data) == 1:
+                inner = next(iter(data.values()))
+                if isinstance(inner, dict):
+                    return inner
+        return data

@@ -75,8 +75,8 @@ class AutoRAGClient:
         self.ensure_config()
 
     async def start(self) -> None:
-        """Warm up the persistent AutoRAGLite Node worker at process startup."""
-        await self._ensure_worker()
+        """Warm up persistent AutoRAGLite Node worker and cache real `autorag --version` output."""
+        await asyncio.gather(self._ensure_worker(), self.get_version())
 
     async def aclose(self) -> None:
         await self._rerank_http.aclose()
@@ -172,26 +172,55 @@ class AutoRAGClient:
             self._proc = proc
             return proc
 
-    async def _rpc(self, op: str, params: Optional[dict[str, Any]] = None, timeout_s: float = 45.0) -> Any:
+    async def _rpc(self, op: str, params: Optional[dict[str, Any]] = None, timeout_s: float = 60.0) -> Any:
         proc = await self._ensure_worker()
         req_id = uuid.uuid4().hex[:10]
         payload = json.dumps({"id": req_id, "op": op, "params": params or {}}, ensure_ascii=False) + "\n"
         async with self._rpc_lock:
             assert proc.stdin is not None and proc.stdout is not None
-            proc.stdin.write(payload.encode("utf-8"))
-            await proc.stdin.drain()
-            raw = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout_s)
-            if not raw:
+            try:
+                proc.stdin.write(payload.encode("utf-8"))
+                await proc.stdin.drain()
+                # Read lines until matching req_id (skips any stray non-matching frame)
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    remaining = max(0.5, deadline - time.monotonic())
+                    raw = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+                    if not raw:
+                        self._proc = None
+                        raise RuntimeError(f"AutoRAGLite worker EOF during {op}")
+                    resp = json.loads(raw.decode("utf-8", errors="replace"))
+                    if resp.get("id") != req_id:
+                        continue
+                    if not resp.get("ok"):
+                        raise RuntimeError(f"AutoRAGLite {op} error: {resp.get('error')}")
+                    return resp.get("data")
+            except asyncio.TimeoutError:
+                # Reset hung Node worker cleanly so subsequent requests never desync
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
                 self._proc = None
-                raise RuntimeError(f"AutoRAGLite worker EOF during {op}")
-            resp = json.loads(raw.decode("utf-8", errors="replace"))
-            if not resp.get("ok"):
-                raise RuntimeError(f"AutoRAGLite {op} error: {resp.get('error')}")
-            return resp.get("data")
+                raise RuntimeError(f"AutoRAGLite worker timed out during {op} after {timeout_s}s")
 
     async def get_version(self) -> str:
         if self._version_cache:
             return self._version_cache
+        # Execute actual `autorag --version` CLI once and cache at process scope
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                ["autorag.cmd" if os.name == "nt" else "autorag", "--version"],
+                capture_output=True,
+                text=True,
+                timeout=35,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                self._version_cache = proc.stdout.strip().splitlines()[0].strip()
+                return self._version_cache
+        except Exception:
+            pass
         appdata = os.environ.get("APPDATA", "")
         if appdata:
             pkg = Path(appdata) / "npm" / "node_modules" / "@autorag" / "librarian" / "package.json"
@@ -203,19 +232,6 @@ class AutoRAGClient:
                         return self._version_cache
                 except Exception:
                     pass
-        try:
-            proc = await asyncio.to_thread(
-                subprocess.run,
-                ["autorag.cmd" if os.name == "nt" else "autorag", "--version"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                self._version_cache = proc.stdout.strip().splitlines()[0].strip()
-                return self._version_cache
-        except Exception:
-            pass
         return "unknown"
 
     async def refresh_index(self, *, full: bool = False) -> dict[str, Any]:
@@ -243,8 +259,8 @@ class AutoRAGClient:
             state_ok = (data or {}).get("state") == "success"
             indexed = _extract_indexed_count(data or {})
             if minsync_ready or state_ok:
-                if indexed == 0:
-                    indexed = len(load_manifest())
+                manifest_count = len(load_manifest())
+                indexed = manifest_count if (indexed == 0 or indexed > manifest_count) else indexed
                 res = (True, version, indexed)
                 self._health_cache = (now, res)
                 return res
@@ -270,7 +286,7 @@ class AutoRAGClient:
             f'{{ topK: {fetch_k} }}) [--config {AUTORAG_CONFIG}]'
         )
         t0 = time.perf_counter()
-        payload = await self._rpc("retrieve", {"query": clean_query, "topK": fetch_k}, timeout_s=30.0)
+        payload = await self._rpc("retrieve", {"query": clean_query, "topK": fetch_k}, timeout_s=60.0)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         raw_results = (payload or {}).get("results") or []

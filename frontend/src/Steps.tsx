@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from 'react'
+import { ConflictGraph, GraphLegend, Inspector, type FocusTarget } from './ConflictGraph'
+import { ConstraintBar } from './ConstraintBar'
 import type { Mode, PolicyMeta, PolicyStatusKind, VerifyResponse } from './types'
 import { formatKrw, formatRange, sum } from './format'
 
@@ -87,8 +89,8 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
         {result && (
           <section>
             <h3 className="sub">실행 기록</h3>
-            {steps.map((s) => (
-              <div key={s.round} className="round">
+            {steps.map((s, si) => (
+              <div key={`${s.round}-${si}`} className="round">
                 <p className="round-head">
                   <span className="mono">R{s.round}</span> {s.trigger === 'initial' ? '초기 검색' : s.trigger === 'unsat_core_conflict' ? 'UNSAT core 기반 재검색' : '근거 보강 검색'}
                   <span className="mono mute"> · {s.elapsed_ms} ms</span>
@@ -98,8 +100,8 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
                 <table className="tbl">
                   <thead><tr><th>doc_id</th><th>section</th><th>evidence_id</th><th className="num">score</th></tr></thead>
                   <tbody>
-                    {s.hits.map((h) => (
-                      <tr key={h.evidence_id}>
+                    {s.hits.map((h, hi) => (
+                      <tr key={`${h.evidence_id}-${hi}`}>
                         <td className="mono">{h.doc_id}</td>
                         <td>{h.section}</td>
                         <td className="mono mute">{h.evidence_id}</td>
@@ -132,8 +134,8 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
           <p className="prose quote">{query}</p>
           <h3 className="sub">핵심 발췌 원문 {result.evidence_cards.length}</h3>
           <ul className="excerpts">
-            {result.evidence_cards.map((c) => (
-              <li key={c.evidence_id} className={`ex tag-${c.highlight_tag}`}>
+            {result.evidence_cards.map((c, ci) => (
+              <li key={`${c.evidence_id}-${ci}`} className={`ex tag-${c.highlight_tag}`}>
                 <p className="mono ex-ref">{c.doc_id} · {c.clause}<span className="ex-tag">{c.highlight_tag}</span></p>
                 <blockquote className="prose">{c.excerpt}</blockquote>
               </li>
@@ -179,7 +181,7 @@ export function Step3({ result }: { result: VerifyResponse }) {
           ) : (
             <ol className="core">
               {z.unsat_core.map((c, i) => (
-                <li key={c.tracking_id}>
+                <li key={`${c.tracking_id}-${i}`}>
                   <span className="mono mute core-n">{i + 1}</span>
                   <div>
                     <p className="core-ref"><span className="mono">{c.doc_id}</span> {c.clause}</p>
@@ -233,7 +235,8 @@ export function Step3({ result }: { result: VerifyResponse }) {
 
 const TONE = { REJECTED: 'REJECTED', CONDITIONAL_APPROVAL: 'CONDITIONAL_APPROVAL', APPROVED: 'APPROVED' } as const
 
-export function Step4({ result: r, mode, query, onRerun }: { result: VerifyResponse; mode: Mode; query: string; onRerun: (q: string) => void }) {
+export function Step4({ result: r, mode, query, onRerun, policies }: { result: VerifyResponse; mode: Mode; query: string; onRerun: (q: string) => void; policies: PolicyMeta[] | null }) {
+  const [focus, setFocus] = useState<FocusTarget>('z3')
   const z = r.z3_analysis
   const cf = z.counterfactual
   const repair = r.execution_logs.z3_trace.find((t) => t.stage === 'repair')
@@ -284,6 +287,20 @@ export function Step4({ result: r, mode, query, onRerun }: { result: VerifyRespo
           <button className="btn-sec" onClick={save}>감사 리포트 저장 (.json)</button>
         </div>
       </section>
+
+      <section className="arch" aria-label="충돌 구조">
+        <div className="arch-graph">
+          <h3 className="sub">충돌 구조</h3>
+          <ConflictGraph result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
+          <GraphLegend />
+        </div>
+        <div className="arch-ins">
+          <h3 className="sub">근거 인스펙터</h3>
+          <Inspector result={r} policies={policies} query={query} focus={focus} onFocus={setFocus} />
+        </div>
+      </section>
+
+      <ConstraintBar result={r} />
 
       <div className="cols">
         <section>

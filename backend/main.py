@@ -12,25 +12,34 @@ Strictly conforms to API_CONTRACT.md v1.1 (SSOT):
 from __future__ import annotations
 
 import asyncio
+import io
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from pypdf import PdfReader
 
 from backend.autorag_client import AutoRAGClient
 from backend.config import MAX_BODY_BYTES, REQUEST_TIMEOUT_MS, get_fallback_models
 from backend.llm_client import LLMClient
-from backend.manifest import get_policy_meta_list
+from backend.manifest import (
+    clear_manifest_caches,
+    get_policy_meta_list,
+    load_manifest,
+    register_uploaded_policy,
+)
 from backend.models import (
     AutoRAGHealth,
     ErrorEnvelope,
     HealthResponse,
     LLMHealth,
     PoliciesResponse,
+    PolicyUploadResponse,
     StructuredErrorBody,
     VerifyRequestIn,
     VerifyResponse,
@@ -96,18 +105,32 @@ def _error_response(
     return JSONResponse(status_code=status_code, content=env.model_dump())
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB for policy document uploads
+
+
 @app.middleware("http")
 async def enforce_body_size_limit(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH"):
-        body = await request.body()
-        if len(body) > MAX_BODY_BYTES:
+        limit = MAX_UPLOAD_BYTES if request.url.path == "/api/policies/upload" else MAX_BODY_BYTES
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > limit:
             return _error_response(
                 400,
                 "INVALID_INPUT",
-                f"Request body exceeds {MAX_BODY_BYTES} bytes limit",
+                f"Request body exceeds {limit} bytes limit",
                 "VALIDATING",
                 retriable=False,
             )
+        if request.url.path != "/api/policies/upload":
+            body = await request.body()
+            if len(body) > limit:
+                return _error_response(
+                    400,
+                    "INVALID_INPUT",
+                    f"Request body exceeds {limit} bytes limit",
+                    "VALIDATING",
+                    retriable=False,
+                )
     return await call_next(request)
 
 
@@ -155,6 +178,126 @@ async def health() -> HealthResponse:
 @app.get("/api/policies", response_model=PoliciesResponse)
 async def list_policies() -> PoliciesResponse:
     return PoliciesResponse(policies=get_policy_meta_list())
+
+
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md"}
+ALLOWED_AUTHORITY_TIERS = {"OFFICIAL_POLICY", "FORMAL_WAIVER", "INFORMAL_EMAIL_CHAT"}
+
+
+@app.post("/api/policies/upload", response_model=PolicyUploadResponse)
+async def upload_policy(
+    file: UploadFile = File(...),
+    authority_tier: str = Form("OFFICIAL_POLICY"),
+):
+    tier = (authority_tier or "OFFICIAL_POLICY").strip().upper()
+    if tier not in ALLOWED_AUTHORITY_TIERS:
+        return _error_response(
+            400,
+            "INVALID_INPUT",
+            f"authority_tier must be one of {sorted(ALLOWED_AUTHORITY_TIERS)}",
+            "VALIDATING",
+            retriable=False,
+        )
+
+    orig_name = Path(file.filename or "").name
+    ext = Path(orig_name).suffix.lower()
+    if not orig_name or ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        return _error_response(
+            400,
+            "INVALID_INPUT",
+            f"Unsupported file extension '{ext or '(none)'}'. Allowed: .pdf, .txt, .md",
+            "VALIDATING",
+            retriable=False,
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        return _error_response(
+            400,
+            "INVALID_INPUT",
+            "Uploaded file is empty",
+            "VALIDATING",
+            retriable=False,
+        )
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        return _error_response(
+            400,
+            "INVALID_INPUT",
+            f"Uploaded file exceeds {MAX_UPLOAD_BYTES} bytes limit",
+            "VALIDATING",
+            retriable=False,
+        )
+
+    if ext == ".pdf":
+        try:
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            page_blocks: list[str] = []
+            for idx, page in enumerate(reader.pages, start=1):
+                extracted = (page.extract_text() or "").strip()
+                if extracted:
+                    if len(reader.pages) > 1:
+                        page_blocks.append(f"## Page {idx}\n\n{extracted}")
+                    else:
+                        page_blocks.append(extracted)
+            if not page_blocks:
+                return _error_response(
+                    400,
+                    "INVALID_INPUT",
+                    "PDF contains no extractable text",
+                    "VALIDATING",
+                    retriable=False,
+                )
+            stem_title = Path(orig_name).stem.replace("_", " ").replace("-", " ").strip() or "업로드 PDF 규정"
+            text_content = f"# {stem_title}\n\n" + "\n\n".join(page_blocks) + "\n"
+            target_ext = ".md"
+        except Exception as exc:
+            return _error_response(
+                400,
+                "INVALID_INPUT",
+                f"Failed to parse PDF file: {type(exc).__name__}",
+                "VALIDATING",
+                retriable=False,
+            )
+    else:
+        try:
+            text_content = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return _error_response(
+                400,
+                "INVALID_INPUT",
+                "Text/Markdown file must be valid UTF-8",
+                "VALIDATING",
+                retriable=False,
+            )
+        if not text_content.strip():
+            return _error_response(
+                400,
+                "INVALID_INPUT",
+                "Uploaded text file is empty",
+                "VALIDATING",
+                retriable=False,
+            )
+        target_ext = ext
+
+    entry = register_uploaded_policy(
+        original_filename=orig_name,
+        target_ext=target_ext,
+        text_content=text_content,
+        authority_tier=tier,
+    )
+
+    # Immediately refresh AutoRAG Lite index so subsequent /api/verify retrieves the new policy
+    index_diag = await autorag_client.refresh_index(full=False)
+    indexed_count = len(load_manifest())
+
+    return PolicyUploadResponse(
+        doc_id=entry.id,
+        filename=entry.filename,
+        title=entry.title,
+        authority_tier=entry.authority_tier,
+        indexed_count=indexed_count,
+        index_ok=bool(index_diag.get("ok", True)),
+    )
 
 
 @app.post("/api/verify", response_model=VerifyResponse)
@@ -212,6 +355,7 @@ async def trigger_index(body: IndexRequestIn) -> dict[str, Any]:
                 )
             ).model_dump(),
         )  # type: ignore[return-value]
+    clear_manifest_caches()
     diag = await autorag_client.refresh_index(full=body.full)
     return diag
 

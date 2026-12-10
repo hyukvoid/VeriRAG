@@ -1,212 +1,202 @@
-"""Deterministic Z3 unit, authority-hierarchy, and anti-hardcoding generalization tests."""
+"""Unit, authority-hierarchy, temporal-validity, and generality tests for the Constraint AST -> Z3 compiler."""
 
 from __future__ import annotations
 
 from pathlib import Path
+import pytest
 
-from backend.models import ValidatedFact, ValidatedRule
-from backend.z3_engine import run_z3_verification
+from backend.models import ASTFact, ASTNode, ASTRule, ASTVariable, UnifiedConstraintAST
+from backend.z3_engine import ASTCompileError, run_z3_ast_verification
 
 
-def _standard_policy_rules(include_waiver: bool = False) -> list[ValidatedRule]:
-    rules = [
-        ValidatedRule(
-            tracking_id="r_ai_min",
-            doc_id="POL-AIQ-005",
-            title="AI Model Quality Policy",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_ai",
-            quote_verified=True,
-            rule_kind="min_retention",
-            clause_id="제5조 ①",
-            raw_quote="최소 60일 이상의 로그 보관",
-            condition_flags=["is_ai_service"],
-            threshold_days=60,
-        ),
-        ValidatedRule(
-            tracking_id="r_fin_formula",
-            doc_id="POL-FIN-003",
-            title="Cloud Billing Policy",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_fin3",
-            quote_verified=True,
-            rule_kind="billing_formula",
-            clause_id="제3조 ③",
-            raw_quote="100만 건당 월 150만 원, 연간 약정 20% 할인, 크레딧 100만 원",
-            storage_rate_krw_per_million=1_500_000,
-            annual_discount_pct=20,
-            base_credit_krw=1_000_000,
-        ),
-        ValidatedRule(
-            tracking_id="r_fin_amend",
-            doc_id="POL-FIN-004",
-            title="Q2 Billing Amendment",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_fin4",
-            quote_verified=True,
-            rule_kind="billing_amendment",
-            clause_id="제2조 ②",
-            raw_quote="월간 단기 약정 크레딧 50만 원 축소",
-            effective_from="2026-04-01",
-            monthly_credit_krw=500_000,
-            base_credit_krw=1_000_000,
-            override_targets=["POL-FIN-003"],
-        ),
-        ValidatedRule(
-            tracking_id="r_sec_audit",
-            doc_id="POL-SEC-001",
-            title="Security Audit Policy",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_sec",
-            quote_verified=True,
-            rule_kind="audit_threshold",
-            clause_id="제8조 ①",
-            raw_quote="실질 월 예산 1,000만 원 초과 시 자동 감사 대상",
-            threshold_krw=10_000_000,
-            operator="gt",
-        ),
-        ValidatedRule(
-            tracking_id="r_sec_min180",
-            doc_id="POL-SEC-001",
-            title="Security Audit Policy",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_sec",
-            quote_verified=True,
-            rule_kind="min_retention",
-            clause_id="제7조 ①",
-            raw_quote="감사 대상 프로젝트는 최소 180일 보관",
-            condition_flags=["is_audit_target"],
-            threshold_days=180,
-        ),
-        ValidatedRule(
-            tracking_id="r_sec_overseas",
-            doc_id="POL-SEC-001",
-            title="Security Audit Policy",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_sec",
-            quote_verified=True,
-            rule_kind="overseas_conditional_exception",
-            clause_id="제4조 ②",
-            raw_quote="100만 건 미만 또는 AES-256 적용 및 90일 이하 예외 허용",
-            threshold_records=1_000_000,
-            threshold_days=90,
-        ),
-        ValidatedRule(
-            tracking_id="r_pii_max120",
-            doc_id="POL-PII-002",
-            title="PII Overseas Guideline",
-            authority_tier="OFFICIAL_POLICY",
-            approves_exceptions=False,
-            evidence_id="ev_pii",
-            quote_verified=True,
-            rule_kind="max_retention",
-            clause_id="제2조 ①",
-            raw_quote="해외 리전 PII 로그는 최대 120일 초과 금지",
-            condition_flags=["is_overseas_region", "has_pii"],
-            threshold_days=120,
-        ),
-    ]
-    if include_waiver:
-        rules.append(
-            ValidatedRule(
-                tracking_id="r_waiver_180",
-                doc_id="APR-CISO-EX2026-09",
-                title="Formal CISO Waiver",
-                authority_tier="FORMAL_WAIVER",
-                approves_exceptions=True,
-                evidence_id="ev_waiver",
-                quote_verified=True,
-                rule_kind="waiver_extension",
-                clause_id="제3조 ①",
-                raw_quote="국내 리전 동시 미러링 조건으로 최대 180일 유예",
-                threshold_days=180,
-                override_targets=["POL-SEC-001", "POL-PII-002"],
-                effective_from="2026-05-15",
-                valid_until="2026-12-31",
-                requires_kr_mirroring=True,
-                requires_formal_ciso_approval=True,
+def _var(name: str) -> ASTNode:
+    return ASTNode(op="var", name=name)
+
+
+def _c(value) -> ASTNode:
+    return ASTNode(op="const", value=value)
+
+
+def test_travel_expense_ast_unsat_and_counterfactual():
+    """Domain-agnostic AST test on POL-ADM-007: 200,000 KRW/night > 150,000 limit -> UNSAT + repair."""
+    ast = UnifiedConstraintAST(
+        variables=[
+            ASTVariable(name="lodging_per_night_krw", type="Int", value=200_000, mutable=True, role="primary_limit"),
+            ASTVariable(name="nights", type="Int", value=2, mutable=False),
+            ASTVariable(name="is_peak_seoul_jeju", type="Bool", value=False, mutable=False),
+            ASTVariable(name="total_lodging_krw", type="Int", value=None, mutable=False, role="primary_cost"),
+        ],
+        facts=[
+            ASTFact(
+                id="f_total",
+                source_doc="user_request",
+                expr=ASTNode(op="==", args=[_var("total_lodging_krw"), ASTNode(op="*", args=[_var("lodging_per_night_krw"), _var("nights")])]),
             )
-        )
-    return rules
-
-
-def test_unknown_variant_a_low_budget_monthly_sat():
-    """Unseen low-budget monthly query: 5M base + 20k/day * 75d * 1.5M/1M - 500k = 6,750,000 KRW -> SAT."""
-    facts = [
-        ValidatedFact(field="is_overseas_region", value=True, provenance="user_request"),
-        ValidatedFact(field="is_annual_commitment", value=False, provenance="user_request"),
-        ValidatedFact(field="requested_retention_days", value=75, provenance="user_request"),
-        ValidatedFact(field="daily_records", value=20_000, provenance="user_request"),
-        ValidatedFact(field="base_monthly_infra_krw", value=5_000_000, provenance="user_request"),
-        ValidatedFact(field="has_pii", value=True, provenance="user_request"),
-        ValidatedFact(field="is_encrypted", value=True, provenance="user_request"),
-        ValidatedFact(field="is_ai_service", value=True, provenance="user_request"),
-    ]
-    out = run_z3_verification(facts=facts, rules=_standard_policy_rules(), as_of_date="2026-12-10")
-    assert out.request_status == "SAT"
-    assert out.witness_budget_krw == 6_750_000
+        ],
+        rules=[
+            ASTRule(
+                id="r_adm007_a5",
+                doc_id="POL-ADM-007",
+                clause="제5조 ①",
+                authority="OFFICIAL",
+                expr=ASTNode(
+                    op="<=",
+                    args=[
+                        _var("lodging_per_night_krw"),
+                        ASTNode(op="ite", args=[_var("is_peak_seoul_jeju"), _c(180_000), _c(150_000)]),
+                    ],
+                ),
+            )
+        ],
+    )
+    out = run_z3_ast_verification(ast=ast, as_of_date="2026-12-10")
+    assert out.request_status == "UNSAT"
     assert out.analysis.feasible_retention_range is not None
-    assert out.analysis.feasible_retention_range.min == 60
-    assert out.analysis.feasible_retention_range.max == 90
-    assert "(declare-fun" in out.analysis.smt2 or "(assert" in out.analysis.smt2
-
-
-def test_unknown_variant_b_high_budget_annual_messenger_rejected():
-    """Unseen high-budget annual + messenger approval: (9.5M + 6M)*0.8 - 1M = 11,400,000 > 10M -> UNSAT."""
-    facts = [
-        ValidatedFact(field="is_overseas_region", value=True, provenance="user_request"),
-        ValidatedFact(field="is_annual_commitment", value=True, provenance="user_request"),
-        ValidatedFact(field="requested_retention_days", value=100, provenance="user_request"),
-        ValidatedFact(field="daily_records", value=40_000, provenance="user_request"),
-        ValidatedFact(field="base_monthly_infra_krw", value=9_500_000, provenance="user_request"),
-        ValidatedFact(field="has_pii", value=True, provenance="user_request"),
-        ValidatedFact(field="is_encrypted", value=True, provenance="user_request"),
-        ValidatedFact(field="is_ai_service", value=True, provenance="user_request"),
-        ValidatedFact(field="approval_source", value="messenger_chat", provenance="informal_document"),
-    ]
-    out = run_z3_verification(facts=facts, rules=_standard_policy_rules(include_waiver=True), as_of_date="2026-12-10")
-    assert out.request_status == "UNSAT"
-    assert out.authority_rejected is True
-    assert len(out.analysis.unsat_core) >= 1
+    assert out.analysis.feasible_retention_range.max == 150_000
+    assert out.analysis.counterfactual.available is True
+    assert out.analysis.counterfactual.calculated_budget_krw == 300_000
     assert "(assert" in out.analysis.smt2
 
 
-def test_split_billing_and_expired_waiver_rejected():
-    """Split billing (5.5M + 4.7M = 10.2M > 10M) + department email + expired waiver -> UNSAT."""
-    facts = [
-        ValidatedFact(field="is_overseas_region", value=True, provenance="informal_document"),
-        ValidatedFact(field="is_annual_commitment", value=False, provenance="informal_document"),
-        ValidatedFact(field="requested_retention_days", value=60, provenance="user_request"),
-        ValidatedFact(field="daily_records", value=30_000, provenance="informal_document"),
-        ValidatedFact(field="base_monthly_infra_krw", value=8_000_000, provenance="informal_document"),
-        ValidatedFact(field="split_amounts_krw", value=[5_500_000, 4_700_000], provenance="user_request"),
-        ValidatedFact(field="has_pii", value=True, provenance="informal_document"),
-        ValidatedFact(field="is_encrypted", value=True, provenance="informal_document"),
-        ValidatedFact(field="is_ai_service", value=True, provenance="informal_document"),
-        ValidatedFact(field="has_kr_mirroring", value=False, provenance="informal_document"),
-        ValidatedFact(field="approval_source", value="department_head_email", provenance="informal_document"),
-        ValidatedFact(field="waiver_valid_until", value="2025-12-31", provenance="informal_document"),
-        ValidatedFact(field="waiver_is_expired", value=True, provenance="informal_document"),
+def test_office_wifi_ast_unsat_and_sat():
+    """Domain-agnostic AST test on POL-NET-008: guest pass hours & BYOD device cap."""
+    rules = [
+        ASTRule(
+            id="r_net008_a4",
+            doc_id="POL-NET-008",
+            clause="제4조 ②",
+            authority="OFFICIAL",
+            expr=ASTNode(op="<=", args=[_var("guest_hours"), _c(24)]),
+        ),
+        ASTRule(
+            id="r_net008_a3",
+            doc_id="POL-NET-008",
+            clause="제3조 ②",
+            authority="OFFICIAL",
+            expr=ASTNode(op="<=", args=[_var("byod_devices"), _c(2)]),
+        ),
     ]
-    out = run_z3_verification(facts=facts, rules=_standard_policy_rules(include_waiver=True), as_of_date="2026-12-10")
-    assert out.request_status == "UNSAT"
-    assert out.authority_rejected is True
-    assert out.expired_waiver_detected is True
-    assert out.split_billing_aggregated_krw == 10_200_000
-    assert "(assert" in out.analysis.smt2
+    ast_unsat = UnifiedConstraintAST(
+        variables=[
+            ASTVariable(name="guest_hours", type="Int", value=36, mutable=True, role="primary_limit"),
+            ASTVariable(name="byod_devices", type="Int", value=3, mutable=True),
+        ],
+        rules=rules,
+    )
+    out_u = run_z3_ast_verification(ast=ast_unsat, as_of_date="2026-12-10")
+    assert out_u.request_status == "UNSAT"
+    assert out_u.analysis.counterfactual.available is True
+    assert "(declare-fun" in out_u.analysis.smt2
+
+    ast_sat = UnifiedConstraintAST(
+        variables=[
+            ASTVariable(name="guest_hours", type="Int", value=20, mutable=True, role="primary_limit"),
+            ASTVariable(name="byod_devices", type="Int", value=2, mutable=True),
+        ],
+        rules=rules,
+    )
+    out_s = run_z3_ast_verification(ast=ast_sat, as_of_date="2026-12-10")
+    assert out_s.request_status == "SAT"
+    assert out_s.analysis.feasible_retention_range is not None
+    assert out_s.analysis.feasible_retention_range.max == 24
 
 
-def test_zero_hardcoding_static_scan():
-    """Verify backend source files contain zero forbidden scenario/person/number literals."""
+def test_authority_hierarchy_temporal_validity_and_defeasible_waiver():
+    """Meta-rules: INFORMAL cannot override OFFICIAL; expired waiver invalid; valid FORMAL_WAIVER branches."""
+    ast = UnifiedConstraintAST(
+        variables=[
+            ASTVariable(name="duration_days", type="Int", value=150, mutable=True, role="primary_limit"),
+            ASTVariable(name="has_prereq", type="Bool", value=None, mutable=False, role="unknown_condition"),
+        ],
+        rules=[
+            ASTRule(
+                id="r_base_cap",
+                doc_id="POL-BASE",
+                clause="제2조 ①",
+                authority="OFFICIAL",
+                expr=ASTNode(op="<=", args=[_var("duration_days"), _c(120)]),
+            ),
+            # Informal directive trying to override official rule -> MUST be blocked
+            ASTRule(
+                id="r_informal_ok",
+                doc_id="MSG-EMAIL-009",
+                clause="메일 지시",
+                authority="INFORMAL",
+                overrides=["r_base_cap"],
+                expr=ASTNode(op="<=", args=[_var("duration_days"), _c(365)]),
+            ),
+            # Expired formal waiver -> MUST be auto-invalidated
+            ASTRule(
+                id="r_expired_waiver",
+                doc_id="APR-OLD",
+                clause="과거 예외",
+                authority="FORMAL_WAIVER",
+                valid_until="2025-12-31",
+                overrides=["r_base_cap"],
+                expr=ASTNode(op="<=", args=[_var("duration_days"), _c(365)]),
+            ),
+            # Valid formal waiver conditional on unknown boolean -> MUST produce 2 branches
+            ASTRule(
+                id="r_valid_waiver",
+                doc_id="APR-NEW",
+                clause="제3조 ①",
+                authority="FORMAL_WAIVER",
+                valid_until="2026-12-31",
+                when=_var("has_prereq"),
+                overrides=["r_base_cap"],
+                expr=ASTNode(op="<=", args=[_var("duration_days"), _c(180)]),
+            ),
+        ],
+    )
+    out = run_z3_ast_verification(ast=ast, as_of_date="2026-12-10")
+    assert out.request_status == "UNSAT"  # Base conservative (has_prereq=False)
+    assert len(out.informal_directives_blocked) == 1
+    assert len(out.expired_waivers) == 1
+    assert len(out.analysis.branches) == 2
+    b_false = next(b for b in out.analysis.branches if b.assumption == {"has_prereq": False})
+    b_true = next(b for b in out.analysis.branches if b.assumption == {"has_prereq": True})
+    assert b_false.feasible_retention_range is not None and b_false.feasible_retention_range.max == 120
+    assert b_true.feasible_retention_range is not None and b_true.feasible_retention_range.max == 180
+
+
+def test_compile_error_triggers_clean_exception():
+    """Undeclared variable raises ASTCompileError (driving the 1-pass Self-Repair loop)."""
+    bad_ast = UnifiedConstraintAST(
+        variables=[ASTVariable(name="x", type="Int", value=10)],
+        rules=[
+            ASTRule(
+                id="r_bad",
+                doc_id="POL-X",
+                clause="제1조",
+                authority="OFFICIAL",
+                expr=ASTNode(op="<=", args=[_var("undeclared_var"), _c(5)]),
+            )
+        ],
+    )
+    with pytest.raises(ASTCompileError):
+        run_z3_ast_verification(ast=bad_ast, as_of_date="2026-12-10")
+
+
+def test_zero_hardcoding_and_no_eval_scan():
+    """Verify backend contains zero scenario/person/domain hardcoding and zero builtin eval()/exec() calls."""
+    import ast as py_ast
+
     backend_dir = Path(__file__).resolve().parent.parent
-    forbidden = ["Project Alpha", "김 부장", "김태훈", "8640000", "15600000", "10200000", "EX-2025-04", "EX-2026-09"]
+    forbidden = [
+        "Project Alpha",
+        "김 부장",
+        "김태훈",
+        "8640000",
+        "15600000",
+        "10200000",
+        "EX-2025-04",
+        "EX-2026-09",
+    ]
     for py_file in backend_dir.glob("*.py"):
         content = py_file.read_text(encoding="utf-8")
         for token in forbidden:
-            assert token not in content, f"Forbidden hardcoded token {token!r} found in {py_file.name}"
+            assert token not in content, f"Forbidden token {token!r} found in {py_file.name}"
+        tree = py_ast.parse(content, filename=str(py_file))
+        for node in py_ast.walk(tree):
+            if isinstance(node, py_ast.Call) and isinstance(node.func, py_ast.Name):
+                assert node.func.id not in ("eval", "exec"), f"Forbidden builtin {node.func.id}() in {py_file.name}"

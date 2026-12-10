@@ -23,6 +23,28 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const getHealth = () => call<Health>('/api/health')
+// API_CONTRACT §6: re-index the approved synthetic corpus. Returns { ok, command, elapsed_ms, payload }.
+export const indexCorpus = () =>
+  call<{ ok: boolean; command?: string; elapsed_ms?: number }>('/api/index', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full: false }),
+  })
+
+// Not in API_CONTRACT v1.1 yet: callers fall back to a local, unverified entry when this fails.
+export const uploadPolicy = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return call<unknown>('/api/policies/upload', { method: 'POST', body: form })
+}
+
+// Original text of the trusted corpus, bundled at build time for the preview panel.
+// shortcut: a build-time copy of data/policies; switch to a server endpoint if the corpus changes at runtime.
+const RAW = import.meta.glob('../../data/policies/*.md', { query: '?raw', import: 'default' }) as Record<string, () => Promise<string>>
+export function loadPolicyText(filename: string): Promise<string> | null {
+  const key = Object.keys(RAW).find((k) => k.endsWith(`/${filename}`))
+  return key ? RAW[key]() : null
+}
 export const getPolicies = () => call<{ policies: PolicyMeta[] }>('/api/policies').then((b) => b.policies)
 export const verify = (query: string, include_baseline: boolean) =>
   call<VerifyResponse>('/api/verify', {

@@ -121,6 +121,18 @@
       "approves_exceptions": false,
       "is_noise_candidate": false,
       "synthetic": true
+    },
+    {
+      "id": "MSG-KAKAO-015",
+      "filename": "15_MSG-KAKAO-015_teamlead_kakao_travel.md",
+      "title": "사내 메신저 백업 (카카오톡) — 글로벌영업팀장 해외 출장 경비 및 법인카드 처리 지시",
+      "category": "informal_chat",
+      "authority_tier": "INFORMAL_EMAIL_CHAT",
+      "effective_from": "2026-11-28",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
     }
   ]
 }

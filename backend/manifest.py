@@ -74,6 +74,109 @@ def load_policy_text(doc_id: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def clear_manifest_caches() -> None:
+    """Invalidate cached manifest and policy text after dynamic uploads."""
+    load_manifest.cache_clear()
+    load_policy_text.cache_clear()
+
+
+def _next_policy_seq(existing_filenames: list[str]) -> int:
+    max_seq = 0
+    for name in existing_filenames:
+        m = re.match(r"^(\d+)[_-]", name)
+        if m:
+            max_seq = max(max_seq, int(m.group(1)))
+    for p in POLICY_DIR.iterdir():
+        if p.is_file():
+            m = re.match(r"^(\d+)[_-]", p.name)
+            if m:
+                max_seq = max(max_seq, int(m.group(1)))
+    return max_seq + 1
+
+
+def _sanitize_slug(stem: str) -> str:
+    # Remove any leading numeric prefix or unsafe chars
+    cleaned = re.sub(r"^\d+[_-]+", "", stem.strip())
+    cleaned = re.sub(r"[^0-9A-Za-z가-힣_-]+", "_", cleaned).strip("_-")
+    return cleaned[:48] or "uploaded_policy"
+
+
+def _infer_title(text: str, fallback_stem: str) -> str:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("# "):
+            heading = s[2:].strip()
+            if heading:
+                return heading[:120]
+    return fallback_stem.replace("_", " ").replace("-", " ").strip()[:120] or "업로드 사내 규정"
+
+
+def register_uploaded_policy(
+    *,
+    original_filename: str,
+    target_ext: str,
+    text_content: str,
+    authority_tier: str,
+) -> ManifestEntry:
+    """Persist uploaded policy file under data/policies/ and register in manifest.json."""
+    from datetime import date
+
+    raw = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    policies: list[dict] = list(raw.get("policies", []))
+    existing_ids = {p.get("id") for p in policies}
+    existing_filenames = [str(p.get("filename", "")) for p in policies]
+
+    seq = _next_policy_seq(existing_filenames)
+    stem = Path(original_filename).stem
+    slug = _sanitize_slug(stem)
+    ext = target_ext if target_ext.startswith(".") else f".{target_ext}"
+    filename = f"{seq:02d}_{slug}{ext}"
+    dest = (POLICY_DIR / filename).resolve()
+    if POLICY_DIR not in dest.parents:
+        raise ValueError("Invalid destination path outside POLICY_DIR")
+
+    prefix = (
+        "APR-UPL"
+        if authority_tier == "FORMAL_WAIVER"
+        else ("MSG-UPL" if authority_tier == "INFORMAL_EMAIL_CHAT" else "POL-UPL")
+    )
+    doc_id = f"{prefix}-{seq:03d}"
+    suffix = 2
+    while doc_id in existing_ids:
+        doc_id = f"{prefix}-{seq:03d}-{suffix}"
+        suffix += 1
+
+    category = (
+        "approval"
+        if authority_tier == "FORMAL_WAIVER"
+        else ("informal_chat" if authority_tier == "INFORMAL_EMAIL_CHAT" else "admin")
+    )
+    title = _infer_title(text_content, stem)
+
+    dest.write_text(text_content, encoding="utf-8")
+
+    new_record = {
+        "id": doc_id,
+        "filename": filename,
+        "title": title,
+        "category": category,
+        "authority_tier": authority_tier,
+        "effective_from": date.today().isoformat(),
+        "effective_to": None,
+        "approves_exceptions": authority_tier == "FORMAL_WAIVER",
+        "is_noise_candidate": False,
+        "synthetic": True,
+    }
+    policies.append(new_record)
+    raw["policies"] = policies
+    MANIFEST_PATH.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    clear_manifest_caches()
+    return ManifestEntry.model_validate(new_record)
+
+
 def normalize_quote_preserving_tokens(text: str) -> str:
     """Normalize markdown emphasis and whitespace while preserving digits, operators, units, and negations."""
     s = text.replace("\r\n", "\n")

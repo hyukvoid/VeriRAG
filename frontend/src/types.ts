@@ -17,6 +17,8 @@ export interface PolicyMeta {
   category: string
   authority_tier: AuthorityTier
   is_noise_candidate: boolean
+  // Not in API_CONTRACT v1.1 (manifest-only today); used for the expired badge when present.
+  effective_to?: string | null
 }
 
 export type PolicyStatusKind = 'CITED' | 'CONFLICT' | 'RE_SEARCHED' | 'FILTERED_NOISE' | 'UNUSED'
