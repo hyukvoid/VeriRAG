@@ -224,15 +224,17 @@ class LLMClient:
         if s.startswith("```"):
             s = re.sub(r"^```(?:json)?\s*", "", s)
             s = re.sub(r"\s*```$", "", s)
-        # Fast path
+        # Fast path (also strip stray trailing commas before ] or })
+        s_clean = re.sub(r",\s*([\]}])", r"\1", s)
         try:
-            obj = json.loads(s)
+            obj = json.loads(s_clean)
             if isinstance(obj, list) and obj and isinstance(obj[0], dict) and isinstance(obj[0].get("text"), str):
                 return LLMClient._parse_json_resilient(obj[0]["text"])
             if isinstance(obj, dict):
                 return obj
         except json.JSONDecodeError:
             pass
+        s = s_clean
         # Resilient scan: find the largest valid top-level JSON object via raw_decode
         decoder = json.JSONDecoder()
         best_obj: Any = None
@@ -244,7 +246,11 @@ class LLMClient:
                 break
             try:
                 obj, end = decoder.raw_decode(s, idx)
-                if isinstance(obj, dict) and (end - idx) > best_span:
+                if (
+                    isinstance(obj, dict)
+                    and ("variables" in obj or "rules" in obj or "doc_assessments" in obj)
+                    and (end - idx) > best_span
+                ):
                     best_obj = obj
                     best_span = end - idx
                 pos = end
