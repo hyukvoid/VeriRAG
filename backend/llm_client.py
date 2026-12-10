@@ -220,23 +220,28 @@ class LLMClient:
 
     @staticmethod
     def _parse_json_resilient(raw: str) -> Any:
-        s = raw.strip()
-        if s.startswith("```"):
-            s = re.sub(r"^```(?:json)?\s*", "", s)
-            s = re.sub(r"\s*```$", "", s)
-        # Fast path (also strip stray trailing commas before ] or })
-        s_clean = re.sub(r",\s*([\]}])", r"\1", s)
+        """Return the JSON object in an LLM reply, ignoring <think> blocks, code fences and trailing text.
+
+        Prefers the largest top-level dict carrying AST keys; otherwise the first decodable dict.
+        Never re-parses the whole tail, so text after the closing brace cannot cause "Extra data".
+        """
+        s = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I).strip()
+        fence = re.search(r"```(?:json)?\s*(.*?)```", s, flags=re.S)
+        if fence:
+            s = fence.group(1).strip()
+        # Strip stray trailing commas before ] or }
+        s = re.sub(r",\s*([\]}])", r"\1", s)
         try:
-            obj = json.loads(s_clean)
+            obj = json.loads(s)
             if isinstance(obj, list) and obj and isinstance(obj[0], dict) and isinstance(obj[0].get("text"), str):
                 return LLMClient._parse_json_resilient(obj[0]["text"])
             if isinstance(obj, dict):
                 return obj
         except json.JSONDecodeError:
             pass
-        s = s_clean
-        # Resilient scan: find the largest valid top-level JSON object via raw_decode
+
         decoder = json.JSONDecoder()
+        first_dict: Any = None
         best_obj: Any = None
         best_span = -1
         pos = 0
@@ -246,22 +251,20 @@ class LLMClient:
                 break
             try:
                 obj, end = decoder.raw_decode(s, idx)
-                if (
-                    isinstance(obj, dict)
-                    and ("variables" in obj or "rules" in obj or "doc_assessments" in obj)
-                    and (end - idx) > best_span
-                ):
-                    best_obj = obj
-                    best_span = end - idx
-                pos = end
             except json.JSONDecodeError:
-                pos = idx + 1
+                pos = idx + 1  # not a valid object here: try the next "{"
+                continue
+            if isinstance(obj, dict):
+                if first_dict is None:
+                    first_dict = obj
+                if ("variables" in obj or "rules" in obj or "doc_assessments" in obj) and (end - idx) > best_span:
+                    best_obj, best_span = obj, end - idx
+            pos = end
         if best_obj is not None:
             return best_obj
-        # Fall back to standard json.loads to raise informative JSONDecodeError
-        start = s.find("{")
-        end = s.rfind("}")
-        return json.loads(s[start : end + 1] if (start != -1 and end > start) else s)
+        if first_dict is not None:
+            return first_dict
+        raise json.JSONDecodeError("No JSON object found in LLM output", s, 0)
 
     async def _structured_extract(
         self,
