@@ -1,0 +1,44 @@
+# Environment variables (secret protection)
+.env
+.env.local
+.env.*.local
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# OS / IDE / Temp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+# AutoRAG local index / cache / runtime
+.autorag/
+.autorag-runtime/
+.minsync/
+
+# Google Cloud credentials (secret protection)
+*service-account*.json
+*credentials*.json
+gcp-key*.json
+
+# Remotion video build outputs
+video/out/
+video/node_modules/
+
+# Local verification output (temp)
+s1_*.json
+s2_*.json

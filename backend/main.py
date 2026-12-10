@@ -1,0 +1,235 @@
+"""VeriRAG FastAPI Application (127.0.0.1:8000 loopback only).
+
+Strictly conforms to API_CONTRACT.md v1.1 (SSOT):
+- GET  /api/health
+- GET  /api/policies
+- POST /api/verify  (including z3_analysis.smt2 verbatim SMT-LIB2 string)
+- POST /api/index
+- GET  /api/runs/{run_id}
+- GET  /api/benchmark/results
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from backend.autorag_client import AutoRAGClient
+from backend.config import MAX_BODY_BYTES, REQUEST_TIMEOUT_MS, get_fallback_models
+from backend.llm_client import LLMClient
+from backend.manifest import get_policy_meta_list
+from backend.models import (
+    AutoRAGHealth,
+    ErrorEnvelope,
+    HealthResponse,
+    LLMHealth,
+    PoliciesResponse,
+    StructuredErrorBody,
+    VerifyRequestIn,
+    VerifyResponse,
+    Z3Health,
+)
+from backend.orchestrator import VeriRAGOrchestrator
+from backend.z3_engine import get_z3_version
+
+
+autorag_client: AutoRAGClient
+llm_client: LLMClient
+orchestrator: VeriRAGOrchestrator
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global autorag_client, llm_client, orchestrator
+    autorag_client = AutoRAGClient()
+    await autorag_client.start()
+    llm_client = LLMClient()
+    orchestrator = VeriRAGOrchestrator(autorag=autorag_client, llm=llm_client)
+    try:
+        yield
+    finally:
+        await autorag_client.aclose()
+        await llm_client.aclose()
+
+
+app = FastAPI(
+    title="VeriRAG Neuro-Symbolic Policy Verification API",
+    version="1.1.0",
+    lifespan=lifespan,
+)
+
+# CORS strictly for local Vite frontend direct calls
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
+
+
+def _error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    phase: str,
+    retriable: bool = False,
+) -> JSONResponse:
+    env = ErrorEnvelope(
+        error=StructuredErrorBody(
+            code=code,  # type: ignore[arg-type]
+            message=message,
+            phase=phase,
+            retriable=retriable,
+        )
+    )
+    return JSONResponse(status_code=status_code, content=env.model_dump())
+
+
+@app.middleware("http")
+async def enforce_body_size_limit(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH"):
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:
+            return _error_response(
+                400,
+                "INVALID_INPUT",
+                f"Request body exceeds {MAX_BODY_BYTES} bytes limit",
+                "VALIDATING",
+                retriable=False,
+            )
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(_request: Request, exc: RequestValidationError):
+    errs = exc.errors()
+    msg = errs[0].get("msg", "Invalid request schema") if errs else "Invalid request schema"
+    loc = ".".join(str(p) for p in (errs[0].get("loc") or [])) if errs else ""
+    detail = f"{loc}: {msg}" if loc else msg
+    return _error_response(400, "INVALID_INPUT", detail, "VALIDATING", retriable=False)
+
+
+@app.get("/api/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    # Live probe of AutoRAG, LLM, and Z3
+    (ar_ok, ar_ver, ar_count), (llm_ok, primary_model) = await asyncio.gather(
+        autorag_client.check_health(),
+        llm_client.health_check(),
+    )
+    try:
+        import z3
+
+        probe = z3.Solver()
+        probe.add(z3.Int("x") > 0)
+        z3_ok = probe.check() == z3.sat
+        z3_ver = get_z3_version()
+    except Exception:
+        z3_ok = False
+        z3_ver = "unavailable"
+
+    overall = "ok" if (ar_ok and llm_ok and z3_ok) else "degraded"
+    return HealthResponse(
+        status=overall,
+        synthetic_corpus=True,
+        autorag=AutoRAGHealth(ok=ar_ok, version=ar_ver, indexed_count=ar_count),
+        llm=LLMHealth(
+            ok=llm_ok,
+            primary_model=primary_model,
+            fallback_models=get_fallback_models(),
+        ),
+        z3=Z3Health(ok=z3_ok, version=z3_ver),
+    )
+
+
+@app.get("/api/policies", response_model=PoliciesResponse)
+async def list_policies() -> PoliciesResponse:
+    return PoliciesResponse(policies=get_policy_meta_list())
+
+
+@app.post("/api/verify", response_model=VerifyResponse)
+async def verify(req: VerifyRequestIn):
+    try:
+        result = await asyncio.wait_for(
+            orchestrator.verify(req),
+            timeout=REQUEST_TIMEOUT_MS / 1000.0,
+        )
+        return result
+    except asyncio.TimeoutError:
+        return _error_response(
+            408,
+            "SOLVER_TIMEOUT",
+            f"Verification exceeded {REQUEST_TIMEOUT_MS}ms timeout",
+            "VERIFYING",
+            retriable=True,
+        )
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "autorag" in msg.lower():
+            return _error_response(500, "RETRIEVAL_FAILED", msg, "RETRIEVING", retriable=True)
+        if "model" in msg.lower() or "extraction" in msg.lower():
+            return _error_response(500, "EXTRACTION_FAILED", msg, "EXTRACTING", retriable=True)
+        return _error_response(500, "SOLVER_UNAVAILABLE", msg, "VERIFYING", retriable=True)
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        return _error_response(
+            500,
+            "SOLVER_UNAVAILABLE",
+            f"Unexpected verification error: {type(exc).__name__}",
+            "VERIFYING",
+            retriable=False,
+        )
+
+
+class IndexRequestIn(BaseModel):
+    corpus_id: str = "verirag-synthetic-policies-v1"
+    full: bool = False
+
+
+@app.post("/api/index")
+async def trigger_index(body: IndexRequestIn) -> dict[str, Any]:
+    if body.corpus_id != "verirag-synthetic-policies-v1":
+        return JSONResponse(
+            status_code=400,
+            content=ErrorEnvelope(
+                error=StructuredErrorBody(
+                    code="INVALID_INPUT",
+                    message="Only approved synthetic corpus_id 'verirag-synthetic-policies-v1' is allowed",
+                    phase="INDEXING",
+                    retriable=False,
+                )
+            ).model_dump(),
+        )  # type: ignore[return-value]
+    diag = await autorag_client.refresh_index(full=body.full)
+    return diag
+
+
+@app.get("/api/runs/{run_id}")
+async def get_run(run_id: str):
+    res = orchestrator.get_run(run_id)
+    if res is None:
+        return _error_response(404, "NOT_FOUND", f"Run {run_id} not found", "LOOKUP", retriable=False)
+    return res
+
+
+@app.get("/api/benchmark/results")
+async def benchmark_results() -> dict[str, Any]:
+    return {"status": "not_run"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("backend.main:app", host="127.0.0.1", port=8000, reload=False)

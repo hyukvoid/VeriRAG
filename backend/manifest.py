@@ -1,0 +1,156 @@
+"""Trusted policy manifest loader and quote verifier."""
+
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional
+
+from backend.config import MANIFEST_PATH, POLICY_DIR
+from backend.models import ManifestEntry, PolicyMeta
+
+
+@lru_cache(maxsize=1)
+def load_manifest() -> list[ManifestEntry]:
+    """Load all policy entries from trusted manifest.json, sorted by filename."""
+    raw = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entries = [ManifestEntry.model_validate(item) for item in raw.get("policies", [])]
+    entries.sort(key=lambda e: e.filename)
+    return entries
+
+
+def get_policy_meta_list() -> list[PolicyMeta]:
+    """Return PolicyMeta list for GET /api/policies."""
+    return [
+        PolicyMeta(
+            id=e.id,
+            filename=e.filename,
+            title=e.title,
+            category=e.category,
+            authority_tier=e.authority_tier,
+            is_noise_candidate=e.is_noise_candidate,
+        )
+        for e in load_manifest()
+    ]
+
+
+def get_manifest_by_id() -> dict[str, ManifestEntry]:
+    return {e.id: e for e in load_manifest()}
+
+
+def get_manifest_by_filename() -> dict[str, ManifestEntry]:
+    return {e.filename: e for e in load_manifest()}
+
+
+def resolve_doc_id_from_source(source_path: str) -> Optional[str]:
+    """Map an AutoRAG source path or filename safely to a trusted manifest doc_id."""
+    if not source_path:
+        return None
+    name = Path(source_path.replace("\\", "/")).name
+    by_file = get_manifest_by_filename()
+    if name in by_file:
+        return by_file[name].id
+    # Fallback: check if any manifest filename appears as suffix
+    lower = source_path.replace("\\", "/").lower()
+    for fname, entry in by_file.items():
+        if lower.endswith("/" + fname.lower()) or lower == fname.lower():
+            return entry.id
+    return None
+
+
+@lru_cache(maxsize=32)
+def load_policy_text(doc_id: str) -> str:
+    """Read policy markdown content strictly via trusted manifest entry."""
+    by_id = get_manifest_by_id()
+    entry = by_id.get(doc_id)
+    if entry is None:
+        raise KeyError(f"Unknown doc_id: {doc_id}")
+    path = (POLICY_DIR / entry.filename).resolve()
+    # Guard against path traversal outside POLICY_DIR
+    if POLICY_DIR not in path.parents:
+        raise ValueError(f"Invalid policy path for {doc_id}")
+    return path.read_text(encoding="utf-8")
+
+
+def normalize_quote_preserving_tokens(text: str) -> str:
+    """Normalize markdown emphasis and whitespace while preserving digits, operators, units, and negations."""
+    s = text.replace("\r\n", "\n")
+    # Strip markdown bold/backtick wrappers without altering numbers/operators/words
+    s = s.replace("**", "").replace("__", "").replace("`", "")
+    # Strip leading markdown list markers on lines
+    s = re.sub(r"(?m)^\s*[-*]\s+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _extract_numeric_and_negation_tokens(text: str) -> list[str]:
+    """Extract numbers, comparisons, and Korean/English negation tokens for fidelity checks."""
+    return re.findall(
+        r"\d+(?:,\d+)*(?:\.\d+)?|>=|<=|≥|≤|>|<|!=|==|금지|불가|미만|이하|이상|초과|제외|없|아니|미발급|만료|미구축",
+        text,
+    )
+
+
+def verify_quote(raw_quote: str, doc_text: str) -> tuple[bool, str]:
+    """Verify that raw_quote matches doc_text verbatim or via token-preserving normalization.
+
+    Returns (verified, exact_excerpt_from_doc).
+    """
+    quote = (raw_quote or "").strip()
+    if len(quote) < 6:
+        return False, quote
+
+    # 1. Exact verbatim match
+    if quote in doc_text:
+        return True, quote
+
+    # 2. Token-preserving normalized match (handles **bold** / line breaks / markdown list markers)
+    norm_quote = normalize_quote_preserving_tokens(quote)
+    norm_doc = normalize_quote_preserving_tokens(doc_text)
+    if norm_quote and norm_quote in norm_doc:
+        # Attempt to recover verbatim line/sentence from doc_text containing key tokens
+        recovered = _recover_verbatim_span(norm_quote, doc_text)
+        return True, recovered or quote
+
+    # 3. Line-level overlap fallback ONLY if all numeric & negation tokens in quote match a verbatim line
+    q_tokens = _extract_numeric_and_negation_tokens(norm_quote)
+    best_line = ""
+    best_score = 0.0
+    q_words = [w for w in re.split(r"\s+", norm_quote) if len(w) >= 2]
+    if not q_words:
+        return False, quote
+
+    for line in doc_text.splitlines():
+        clean_line = line.strip()
+        if len(clean_line) < 10:
+            continue
+        norm_line = normalize_quote_preserving_tokens(clean_line)
+        if q_tokens:
+            l_tokens = _extract_numeric_and_negation_tokens(norm_line)
+            if not all(t in l_tokens for t in q_tokens):
+                continue
+        hits = sum(1 for w in q_words if w in norm_line)
+        ratio = hits / len(q_words)
+        if ratio > best_score:
+            best_score = ratio
+            best_line = clean_line
+
+    if best_score >= 0.72 and best_line:
+        return True, best_line
+
+    return False, quote
+
+
+def _recover_verbatim_span(norm_quote: str, doc_text: str) -> Optional[str]:
+    """Locate the original verbatim line in doc_text corresponding to norm_quote."""
+    for line in doc_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        norm_line = normalize_quote_preserving_tokens(stripped)
+        if norm_quote in norm_line:
+            # Strip leading numbered/bullet prefix only if it was not part of the quote
+            return stripped.lstrip("-* ").strip()
+    return None

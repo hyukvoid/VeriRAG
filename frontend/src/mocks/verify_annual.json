@@ -1,0 +1,247 @@
+{
+  "run_id": "run_mock_annual_001",
+  "run_mode": "mock",
+  "as_of_date": "2026-12-10",
+  "verdict": "CONDITIONAL_APPROVAL",
+  "ssot_verdict": "COMPLIANT",
+  "verdict_label": "조건부 승인 — 연간 약정 체결 확인 필요",
+  "summary": "연간 약정 기준 90일 보관 시 실질 월 예산은 864만 원으로 감사 대상 기준(1,000만 원)을 넘지 않으며, 검사된 모든 조항과 양립합니다(SAT, 허용 구간 60~90일). 단, 연간 약정 체결은 요청자 진술로만 확인되었으므로 계약 증빙 확인을 전제로 합니다.",
+  "scope_notice": "Z3 결과는 검색·검증된 규칙 집합 내의 논리적 양립성 판단이며, 사실 정확성이나 법적 승인을 보증하지 않습니다. 검색되지 않은 규정은 반영되지 않았을 수 있습니다.",
+  "baseline_llm": {
+    "verdict_label": "승인",
+    "answer": "연간 약정으로 20% 할인이 적용되므로 예산 기준을 충족하며, 90일 보관은 국외 보관 기준 이내이므로 승인 가능합니다.",
+    "hallucination_note": null,
+    "used_model": "<QWEN_MODEL>",
+    "latency_ms": 1980
+  },
+  "policy_statuses": [
+    {
+      "doc_id": "POL-SEC-001",
+      "status": "CITED",
+      "reason": "제4조②(AES-256 + 90일 이하 국외 전송 예외)가 상한 90일을 결정. 제8조 감사 기준은 미발동(864만 원)",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "POL-PII-002",
+      "status": "CITED",
+      "reason": "제2조① 국외 PII 최대 120일 — 90일로 충족",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "POL-FIN-003",
+      "status": "CITED",
+      "reason": "제3조③ 산정식 + 제4조① 연간 약정 20% 할인 적용",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "POL-FIN-004",
+      "status": "CITED",
+      "reason": "제2조③ 연간 약정 크레딧 100% (월 100만 원) 유지",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "POL-AIQ-005",
+      "status": "CITED",
+      "reason": "제5조① 최소 60일 — 90일로 충족",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "APR-CISO-EX2026-09",
+      "status": "UNUSED",
+      "reason": "SAT로 예외 승인이 필요 없어 재검색하지 않음",
+      "retrieval_round": null
+    },
+    {
+      "doc_id": "POL-ADM-007",
+      "status": "FILTERED_NOISE",
+      "reason": "출장비 규정 — 검증기가 OUT_OF_SCOPE로 분류",
+      "retrieval_round": 0
+    },
+    {
+      "doc_id": "POL-NET-008",
+      "status": "UNUSED",
+      "reason": "검색 결과에 포함되지 않음",
+      "retrieval_round": null
+    },
+    {
+      "doc_id": "MSG-EMAIL-009",
+      "status": "UNUSED",
+      "reason": "연간 약정 정상 요청으로 비공식 메일 미관여",
+      "retrieval_round": null
+    },
+    {
+      "doc_id": "MSG-CHAT-010",
+      "status": "UNUSED",
+      "reason": "연간 약정 정상 요청으로 미관여",
+      "retrieval_round": null
+    }
+  ],
+  "evidence_cards": [
+    {
+      "doc_id": "POL-FIN-003",
+      "title": "클라우드 과금 및 월간 예산 산정 규정",
+      "clause": "제4조 ①",
+      "excerpt": "프로젝트가 클라우드 사업자와 12개월 이상의 연간 약정(Reserved / Savings Plan)을 체결하여 운영하는 경우, 기본 인프라비와 변동 저장비를 합산한 월간 총 사용료의 20%를 약정 할인으로 감면한다.",
+      "highlight_tag": "SUPPORT",
+      "evidence_id": "ev_r0_003_a4"
+    },
+    {
+      "doc_id": "POL-FIN-004",
+      "title": "2026년 2분기 클라우드 과금 및 크레딧 정책 개정 공지",
+      "clause": "제2조 ③",
+      "excerpt": "12개월 이상의 연간 약정을 체결한 프로젝트에 대해서는 기존 부서 프로모션 크레딧의 100%(마케팅팀 기준 월 100만 원)를 그대로 유지한다.",
+      "highlight_tag": "AMENDMENT",
+      "evidence_id": "ev_r0_004_a2"
+    },
+    {
+      "doc_id": "POL-SEC-001",
+      "title": "정보보안 및 감사 로그 관리 규정",
+      "clause": "제4조 ②",
+      "excerpt": "제1항에도 불구하고 프로젝트 운영상 불가피한 사유가 있는 경우, 해당 프로젝트의 누적 보관 건수가 100만 건 미만이거나, 저장·전송 구간 전체에 AES-256 암호화를 적용하고 보관 기간을 90일 이하로 유지하는 경우에 한하여 예외적으로 해외 전송을 허용한다.",
+      "highlight_tag": "CONDITION",
+      "evidence_id": "ev_r0_001_a4"
+    },
+    {
+      "doc_id": "POL-AIQ-005",
+      "title": "사내 AI 모델 품질 및 편향성 관리 규정",
+      "clause": "제5조 ①",
+      "excerpt": "고객 노출 순위나 콘텐츠·상품 개인화에 직접 영향을 미치는 사내 AI 추천 서비스 유형의 프로젝트는 분기별 알고리즘 편향성 감사 및 공정성 재현 검증에 대응하기 위하여 최소 60일 이상의 사용자 상호작용 및 추론 로그를 의무적으로 보관하여야 한다.",
+      "highlight_tag": "SUPPORT",
+      "evidence_id": "ev_r0_005_a5"
+    }
+  ],
+  "z3_analysis": {
+    "status": "SAT",
+    "feasible_retention_range": {
+      "min": 60,
+      "max": 90
+    },
+    "unsat_core": [],
+    "branches": [],
+    "counterfactual": {
+      "available": false,
+      "suggested_change": null,
+      "calculated_budget_krw": 8640000,
+      "explanation": "요청이 이미 SAT이므로 대안이 필요하지 않습니다. 90일 기준 실질 월 예산 864만 원((800 + 405) × 0.8 − 100)."
+    },
+    "smt2": "; MOCK fixture — illustrative SMT-LIB2, not solver output\n(set-logic QF_LIA)\n(set-option :produce-unsat-cores true)\n(declare-const retention_days Int)\n(declare-const budget_krw_k Int)\n(declare-const is_audit_target Bool)\n(declare-const is_annual_commitment Bool)\n(declare-const is_overseas_region Bool)\n(declare-const has_pii Bool)\n(declare-const is_encrypted Bool)\n(assert is_annual_commitment)\n(assert is_overseas_region)\n(assert has_pii)\n(assert is_encrypted)\n(assert (= retention_days 90))\n(assert (! (>= retention_days 60) :named p_aiq005_a5_1))\n(assert (! (=> is_annual_commitment (= (* 100 (+ budget_krw_k 1000)) (* 80 (+ 8000 (* 45 retention_days))))) :named p_fin003_a4_1))\n(assert (! (=> (> budget_krw_k 10000) is_audit_target) :named p_sec001_a8_1))\n(assert (! (=> is_audit_target (>= retention_days 180)) :named p_sec001_a7_1))\n(assert (! (=> (and is_overseas_region is_encrypted) (<= retention_days 90)) :named p_sec001_a4_2))\n(assert (! (=> (and is_overseas_region has_pii) (<= retention_days 120)) :named p_pii002_a2_1))\n(check-sat)\n; => sat  (budget_krw_k = 8640)"
+  },
+  "execution_logs": {
+    "autorag_steps": [
+      {
+        "round": 0,
+        "trigger": "initial",
+        "command": "<recorded AutoRAG retrieve invocation, round 0>",
+        "query": "Project Alpha AI 추천 서비스 미국 리전 PII 로그 90일 보관 연간 약정 예산",
+        "top_k": 6,
+        "hits": [
+          {
+            "doc_id": "POL-SEC-001",
+            "evidence_id": "ev_r0_001_a4",
+            "section": "제4조",
+            "score": null
+          },
+          {
+            "doc_id": "POL-PII-002",
+            "evidence_id": "ev_r0_002_a2",
+            "section": "제2조",
+            "score": null
+          },
+          {
+            "doc_id": "POL-FIN-003",
+            "evidence_id": "ev_r0_003_a4",
+            "section": "제4조",
+            "score": null
+          },
+          {
+            "doc_id": "POL-FIN-004",
+            "evidence_id": "ev_r0_004_a2",
+            "section": "제2조",
+            "score": null
+          },
+          {
+            "doc_id": "POL-AIQ-005",
+            "evidence_id": "ev_r0_005_a5",
+            "section": "제5조",
+            "score": null
+          },
+          {
+            "doc_id": "POL-ADM-007",
+            "evidence_id": "ev_r0_007_a4",
+            "section": "제4조",
+            "score": null
+          }
+        ],
+        "elapsed_ms": 395
+      }
+    ],
+    "llm_calls": [
+      {
+        "purpose": "request_parsing",
+        "used_model": "<QWEN_MODEL>",
+        "fallback_triggered": false,
+        "latency_ms": 1290,
+        "input_tokens": null,
+        "output_tokens": null,
+        "extracted_ir": [
+          {
+            "symbol": "is_annual_commitment",
+            "value": "TRUE",
+            "provenance": "user_request",
+            "validation_status": "VALID"
+          },
+          {
+            "symbol": "is_overseas_region",
+            "value": "TRUE",
+            "provenance": "user_request",
+            "validation_status": "VALID"
+          },
+          {
+            "symbol": "is_encrypted",
+            "value": "TRUE",
+            "provenance": "user_request",
+            "validation_status": "VALID"
+          },
+          {
+            "symbol": "has_pii",
+            "value": "TRUE",
+            "provenance": "user_request",
+            "validation_status": "VALID"
+          },
+          {
+            "symbol": "is_ai_service",
+            "value": "TRUE",
+            "provenance": "user_request",
+            "validation_status": "VALID"
+          }
+        ]
+      }
+    ],
+    "z3_trace": [
+      {
+        "stage": "fact_consistency",
+        "branch_id": "b0",
+        "status": "SAT",
+        "tracked_core_ids": [],
+        "elapsed_ms": 4,
+        "backend": "z3_python_sidecar"
+      },
+      {
+        "stage": "policy_consistency",
+        "branch_id": "b0",
+        "status": "SAT",
+        "tracked_core_ids": [],
+        "elapsed_ms": 5,
+        "backend": "z3_python_sidecar"
+      },
+      {
+        "stage": "request_compatibility",
+        "branch_id": "b0",
+        "status": "SAT",
+        "tracked_core_ids": [],
+        "elapsed_ms": 7,
+        "backend": "z3_python_sidecar"
+      }
+    ]
+  }
+}

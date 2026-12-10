@@ -1,0 +1,126 @@
+{
+  "corpus_id": "verirag-synthetic-policies-v1",
+  "synthetic": true,
+  "policies": [
+    {
+      "id": "POL-SEC-001",
+      "filename": "01_security_audit_policy.md",
+      "title": "정보보안 및 감사 로그 관리 규정",
+      "category": "security",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-01-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "POL-PII-002",
+      "filename": "02_pii_retention_guideline.md",
+      "title": "개인정보 파기 및 국외 보관 지침",
+      "category": "privacy",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-03-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "POL-FIN-003",
+      "filename": "03_cloud_billing_policy.md",
+      "title": "클라우드 과금 및 월간 예산 산정 규정",
+      "category": "finance",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-01-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "POL-FIN-004",
+      "filename": "04_billing_amendment_2026Q2.md",
+      "title": "2026년 2분기 클라우드 과금 및 크레딧 정책 개정 공지",
+      "category": "finance_amendment",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2026-04-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "POL-AIQ-005",
+      "filename": "05_ai_model_quality_policy.md",
+      "title": "사내 AI 모델 품질 및 편향성 관리 규정",
+      "category": "ai_governance",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-06-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "APR-CISO-EX2026-09",
+      "filename": "06_ciso_waiver_EX2026_09.md",
+      "title": "CISO 정보보호 예외 승인서 등록 대장 (승인번호 EX-2026-09)",
+      "category": "approval",
+      "authority_tier": "FORMAL_WAIVER",
+      "effective_from": "2026-05-15",
+      "effective_to": "2026-12-31",
+      "approves_exceptions": true,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "POL-ADM-007",
+      "filename": "07_travel_expense_policy.md",
+      "title": "임직원 국내외 출장비 및 법인카드 사용 규정",
+      "category": "admin",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-02-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": true,
+      "synthetic": true
+    },
+    {
+      "id": "POL-NET-008",
+      "filename": "08_office_wifi_guideline.md",
+      "title": "사내 무선 네트워크(Wi-Fi) 및 방문자 보안 지침",
+      "category": "network",
+      "authority_tier": "OFFICIAL_POLICY",
+      "effective_from": "2025-04-01",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": true,
+      "synthetic": true
+    },
+    {
+      "id": "MSG-EMAIL-009",
+      "filename": "09_email_director_kim.md",
+      "title": "사내 이메일 아카이브 — [전결완료] RE: FW: Project Alpha 오픈 일정 준수를 위한 보관·예산 선집행 지시",
+      "category": "informal_email",
+      "authority_tier": "INFORMAL_EMAIL_CHAT",
+      "effective_from": "2026-06-11",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    },
+    {
+      "id": "MSG-CHAT-010",
+      "filename": "10_chat_project_alpha.md",
+      "title": "사내 메신저 채널 백업 — #proj-alpha-launch-ops (실무자 대화 기록)",
+      "category": "informal_chat",
+      "authority_tier": "INFORMAL_EMAIL_CHAT",
+      "effective_from": "2026-06-11",
+      "effective_to": null,
+      "approves_exceptions": false,
+      "is_noise_candidate": false,
+      "synthetic": true
+    }
+  ]
+}
