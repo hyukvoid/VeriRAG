@@ -468,6 +468,27 @@ def _project_verdict(
             summary = base
         return ("VIOLATION", "REJECTED", label, summary)
 
+    # SAT -> Fail-Closed guard against vacuous SAT when required premise facts are missing
+    grounded_vars = [
+        v for v in ast_obj.variables if v.provenance != "derived" and v.value is not None
+    ]
+    missing_req_vars = [
+        v.name
+        for v in ast_obj.variables
+        if v.provenance == "user_request" and v.value is None and v.role != "unknown_condition"
+    ]
+    if (
+        (engine_out.primary_limit_var is not None and engine_out.primary_limit_var.value is None)
+        or (len(grounded_vars) == 0 and len(ast_obj.facts) == 0)
+    ):
+        missing_str = ", ".join(missing_req_vars[:5]) or "핵심 운영 조건(기간·비용·범위 등)"
+        return (
+            "INDETERMINATE",
+            "REJECTED",
+            "판단 보류 — 필수 사실 미명시",
+            f"요청 및 문서에서 검증에 필요한 핵심 사실값({missing_str})이 확인되지 않아 긍정 판정(승인)을 보류(fail-closed)합니다. 구체적인 운영 조건을 입력해 재검증해 주세요.",
+        )
+
     # SAT -> COMPLIANT
     has_user_only_fact = any(
         v.provenance == "user_request" and v.value is not None for v in ast_obj.variables

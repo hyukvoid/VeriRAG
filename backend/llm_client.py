@@ -310,11 +310,12 @@ class LLMClient:
                 validated = model_cls.model_validate(parsed_json)
                 if (
                     isinstance(validated, UnifiedConstraintAST)
+                    and not validated.doc_assessments
                     and not validated.variables
                     and not validated.rules
                 ):
                     raise ValueError(
-                        "Empty AST returned; top-level JSON must directly include non-empty "
+                        "Empty AST returned; top-level JSON must directly include "
                         "'doc_assessments', 'variables', 'facts', and 'rules' arrays."
                     )
                 return validated, used_model, fallback_triggered, total_ms, in_tok, out_tok
