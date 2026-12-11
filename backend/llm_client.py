@@ -6,7 +6,9 @@ All structured calls use temperature=0 and strict Pydantic validation. Zero doma
 
 from __future__ import annotations
 
+import contextvars
 import json
+import logging
 import re
 import time
 from typing import Any, Optional, Type, TypeVar
@@ -14,7 +16,43 @@ from typing import Any, Optional, Type, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from backend.config import QWEN_API_KEY, QWEN_BASE_URL, get_model_chain
+from backend.config import QWEN_API_KEY, QWEN_BASE_URL, RUNTIME_LOG_DIR, get_model_chain
+
+# Per-request BYOK override (strictly request-scoped in memory; never written to disk or logs)
+_REQUEST_LLM_OVERRIDE: contextvars.ContextVar[Optional[dict[str, str]]] = contextvars.ContextVar(
+    "verirag_request_llm_override",
+    default=None,
+)
+
+
+def set_request_llm_override(
+    *,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model: Optional[str] = None,
+) -> contextvars.Token[Optional[dict[str, str]]]:
+    payload: dict[str, str] = {}
+    if base_url and base_url.strip():
+        payload["base_url"] = base_url.strip().rstrip("/")
+    if api_key and api_key.strip():
+        payload["api_key"] = api_key.strip()
+    if model and model.strip():
+        payload["model"] = model.strip()
+    return _REQUEST_LLM_OVERRIDE.set(payload or None)
+
+
+def reset_request_llm_override(token: contextvars.Token[Optional[dict[str, str]]]) -> None:
+    _REQUEST_LLM_OVERRIDE.reset(token)
+
+# Extraction diagnostics (raw LLM replies, finish_reason, per-key counts) -> .verirag-runtime/extract.log (git-ignored).
+extract_log = logging.getLogger("verirag.extract")
+if not extract_log.handlers:
+    RUNTIME_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    _fh = logging.FileHandler(RUNTIME_LOG_DIR / "extract.log", encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    extract_log.addHandler(_fh)
+    extract_log.setLevel(logging.INFO)
+    extract_log.propagate = False
 from backend.models import (
     BaselineLLM,
     LLMCallLog,
@@ -23,6 +61,26 @@ from backend.models import (
 
 T = TypeVar("T", bound=BaseModel)
 
+
+# Measured: without this explicit skeleton at the end of the user turn, qwen4-max (json_object mode) often
+# answers with only the bare doc_assessments array; with it, it returns the full object.
+class ScopeOnlyAST(ValueError):
+    """The model returned only document-scope decisions (no rules) although some documents are in scope."""
+
+    def __init__(self, assessments: list[Any], in_scope: list[str]):
+        super().__init__(
+            "Empty AST returned; top-level JSON must directly include 'doc_assessments', 'variables', 'facts', "
+            "and 'rules' arrays with the in-scope documents' variables and rules."
+        )
+        self.assessments = assessments
+        self.in_scope = in_scope
+
+
+AST_OUTPUT_SKELETON = (
+    "Respond with exactly one JSON object of this shape (fill every array; use [] only if truly empty):\n"
+    '{"doc_assessments": [...], "variables": [...], "facts": [...], "rules": [...], '
+    '"missing_doc_queries": [], "search_keywords": []}'
+)
 
 UNIFIED_AST_SYSTEM_PROMPT = """You are a domain-agnostic neuro-symbolic compliance compiler front-end.
 Given a user's compliance request, an evaluation date (`as_of_date`), and a set of retrieved company documents (each tagged with its trusted `doc_id` and `authority_tier`), synthesize ONE unified, self-consistent Constraint AST (`UnifiedConstraintAST`) that can be compiled directly into Z3 SMT expressions.
@@ -81,7 +139,7 @@ CRITICAL RULES (ZERO DOMAIN HARDCODING):
 6. **Cross-Reference Re-Search Hints (`missing_doc_queries`)**:
    - If any in-scope document mentions an amendment, referenced policy code, or separate formal exception/waiver registry that is NOT in the provided document list, emit 1-2 short Korean search queries in `missing_doc_queries`. Otherwise `[]`.
 
-Return ONLY compact valid JSON with top-level keys: `doc_assessments`, `variables`, `facts`, `rules`, `missing_doc_queries`, `search_keywords` matching:
+Return ONLY ONE compact JSON OBJECT (never a bare array, never wrapped in another key) whose top level directly contains ALL of `doc_assessments`, `variables`, `facts`, `rules` (use `[]` when empty) plus `missing_doc_queries`, `search_keywords`, matching:
 - `doc_assessments`: `[{"doc_id": str, "is_in_scope": bool, "reason": str}]`
 - `variables`: `[{"name": str, "type": "Int"|"Real"|"Bool"|"String", "value": scalar|null, "mutable": bool, "role": "none"|"primary_limit"|"primary_cost"|"unknown_condition", "provenance": "user_request"|"official_document"|"formal_waiver"|"informal_document"|"derived"}]`
 - `facts`: `[{"id": str, "source_doc": str, "clause": str, "raw_quote": str, "authority": "OFFICIAL"|"FORMAL_WAIVER"|"INFORMAL", "expr": ASTNode, "summary": str}]`
@@ -119,16 +177,34 @@ class LLMClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    def _headers(self) -> dict[str, str]:
+    def _effective_config(self) -> tuple[str, str, list[str]]:
+        """Resolve per-request BYOK headers over server .env defaults."""
+        ov = _REQUEST_LLM_OVERRIDE.get() or {}
+        base_url = (ov.get("base_url") or self.base_url or "").rstrip("/")
+        api_key = ov.get("api_key") or self.api_key or ""
+        if ov.get("model"):
+            chain = [ov["model"]]
+        elif ov.get("base_url") and ov.get("base_url") != self.base_url:
+            chain = [self.model_chain[0]] if self.model_chain else ["gpt-4o-mini"]
+        else:
+            chain = self.model_chain
+        # Local Ollama endpoints do not require a real API key
+        if not api_key and base_url and ("127.0.0.1" in base_url or "localhost" in base_url):
+            api_key = "local-ollama"
+        return base_url, api_key, chain
+
+    def _headers(self, api_key: Optional[str] = None) -> dict[str, str]:
+        key = api_key if api_key is not None else self._effective_config()[1]
         return {
-            "Authorization": f"Bearer {self.api_key}",
+            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
         }
 
     async def health_check(self) -> tuple[bool, str]:
-        if not self.base_url or not self.api_key:
-            return False, self.model_chain[0] if self.model_chain else ""
-        primary = self.model_chain[0]
+        base_url, api_key, chain = self._effective_config()
+        primary = chain[0] if chain else ""
+        if not base_url or not api_key or not primary:
+            return False, primary
         try:
             payload: dict[str, Any] = {
                 "model": primary,
@@ -139,8 +215,8 @@ class LLMClient:
             if primary.startswith("qwen"):
                 payload["enable_thinking"] = False
             resp = await self._client.post(
-                f"{self.base_url}/chat/completions",
-                headers=self._headers(),
+                f"{base_url}/chat/completions",
+                headers=self._headers(api_key),
                 json=payload,
                 timeout=12.0,
             )
@@ -155,13 +231,16 @@ class LLMClient:
         temperature: float = 0.0,
         max_tokens: int = 4096,
         json_schema: Optional[tuple[str, dict[str, Any]]] = None,
+        start_model_idx: int = 0,
     ) -> tuple[str, str, bool, int, Optional[int], Optional[int]]:
-        if not self.base_url or not self.api_key:
-            raise RuntimeError("QWEN_BASE_URL or QWEN_API_KEY is not configured")
+        base_url, api_key, chain = self._effective_config()
+        if not base_url or not api_key:
+            raise RuntimeError("LLM_BASE_URL / LLM_API_KEY is not configured. Open API Settings to add your key.")
 
         last_err: Optional[Exception] = None
-        for idx, model_id in enumerate(self.model_chain):
-            fallback_triggered = idx > 0
+        candidates = chain[start_model_idx:] or chain
+        for offset, model_id in enumerate(candidates):
+            fallback_triggered = (start_model_idx + offset) > 0
             t0 = time.perf_counter()
             payload: dict[str, Any] = {
                 "model": model_id,
@@ -171,23 +250,21 @@ class LLMClient:
             }
             if model_id.startswith("qwen"):
                 payload["enable_thinking"] = False
-            if json_schema is not None:
-                # Use compact json_object mode for recursive AST schemas to avoid verbose null-field bloat;
-                # strict validation is enforced via Pydantic model_validate immediately upon receipt.
-                payload["response_format"] = {"type": "json_object"}
+            # No response_format for AST extraction: measured with qwen4-max, json_object mode often returned only
+            # the bare doc_assessments array (S1/S3, 8 docs: 4 of 6 runs) while plain mode + the output skeleton
+            # returned the full object 6 of 6. _parse_json_resilient strips fences/<think> and Pydantic validates.
 
             try:
                 resp = await self._client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self._headers(),
+                    f"{base_url}/chat/completions",
+                    headers=self._headers(api_key),
                     json=payload,
                 )
                 if resp.status_code == 400 and json_schema is not None:
                     payload.pop("enable_thinking", None)
-                    payload["response_format"] = {"type": "json_object"}
                     resp = await self._client.post(
-                        f"{self.base_url}/chat/completions",
-                        headers=self._headers(),
+                        f"{base_url}/chat/completions",
+                        headers=self._headers(api_key),
                         json=payload,
                     )
                 if resp.status_code != 200:
@@ -207,6 +284,7 @@ class LLMClient:
                     )
                 else:
                     content = str(raw_content or "")
+                self.last_finish_reason = choices[0].get("finish_reason")
                 usage = data.get("usage") or {}
                 in_tok = usage.get("prompt_tokens")
                 out_tok = usage.get("completion_tokens")
@@ -222,7 +300,8 @@ class LLMClient:
     def _parse_json_resilient(raw: str) -> Any:
         """Return the JSON object in an LLM reply, ignoring <think> blocks, code fences and trailing text.
 
-        Prefers the largest top-level dict carrying AST keys; otherwise the first decodable dict.
+        Only adopts objects that carry AST keys (variables / rules / doc_assessments), preferring the largest;
+        a small inner dict (e.g. one doc_assessment item) is never returned as the AST.
         Never re-parses the whole tail, so text after the closing brace cannot cause "Extra data".
         """
         s = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I).strip()
@@ -235,13 +314,19 @@ class LLMClient:
             obj = json.loads(s)
             if isinstance(obj, list) and obj and isinstance(obj[0], dict) and isinstance(obj[0].get("text"), str):
                 return LLMClient._parse_json_resilient(obj[0]["text"])
-            if isinstance(obj, dict):
+            if isinstance(obj, (dict, list)):
                 return obj
         except json.JSONDecodeError:
             pass
 
         decoder = json.JSONDecoder()
-        first_dict: Any = None
+        if s.startswith("["):
+            try:
+                arr, _ = decoder.raw_decode(s, 0)
+                if isinstance(arr, list):
+                    return arr  # trailing text after a top-level array is ignored
+            except json.JSONDecodeError:
+                pass
         best_obj: Any = None
         best_span = -1
         pos = 0
@@ -254,17 +339,39 @@ class LLMClient:
             except json.JSONDecodeError:
                 pos = idx + 1  # not a valid object here: try the next "{"
                 continue
-            if isinstance(obj, dict):
-                if first_dict is None:
-                    first_dict = obj
-                if ("variables" in obj or "rules" in obj or "doc_assessments" in obj) and (end - idx) > best_span:
-                    best_obj, best_span = obj, end - idx
+            if isinstance(obj, dict) and ("variables" in obj or "rules" in obj or "doc_assessments" in obj) and (end - idx) > best_span:
+                best_obj, best_span = obj, end - idx
             pos = end
         if best_obj is not None:
             return best_obj
-        if first_dict is not None:
-            return first_dict
-        raise json.JSONDecodeError("No JSON object found in LLM output", s, 0)
+        raise json.JSONDecodeError("No AST object (variables/rules/doc_assessments) found in LLM output", s, 0)
+
+    @staticmethod
+    def _normalize_ast_payload(obj: Any) -> Any:
+        """Coerce common LLM shape drift into the top-level UnifiedConstraintAST object.
+
+        - bare array of {doc_id, is_in_scope, ...} items -> {"doc_assessments": [...]}
+        - one wrapper level such as {"result": {...}} / {"data": {...}} / {"ast": {...}} -> inner object
+        - missing or non-list core keys -> []
+        """
+        core = ("doc_assessments", "variables", "facts", "rules")
+        if isinstance(obj, list):
+            items = [x for x in obj if isinstance(x, dict)]
+            if items and all("doc_id" in x and "is_in_scope" in x for x in items):
+                obj = {"doc_assessments": items}
+            else:
+                obj = {}
+        if isinstance(obj, dict) and not any(k in obj for k in core):
+            inner = [v for v in obj.values() if isinstance(v, dict) and any(k in v for k in core)]
+            if len(inner) == 1:
+                obj = inner[0]
+        if not isinstance(obj, dict):
+            return obj
+        out = dict(obj)
+        for k in core:
+            if not isinstance(out.get(k), list):
+                out[k] = []
+        return out
 
     async def _structured_extract(
         self,
@@ -273,8 +380,16 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         max_tokens: int = 4096,
+        *,
+        attempts: int = 2,
+        preset_assessments: Optional[list[Any]] = None,
+        raise_scope_only: bool = False,
     ) -> tuple[T, str, bool, int, Optional[int], Optional[int]]:
-        """Call LLM with temperature=0 and strict Pydantic validation (max 1 retry)."""
+        """Call LLM with temperature=0 and strict Pydantic validation (max 1 retry).
+
+        preset_assessments: already-decided doc_assessments injected into the reply before validation.
+        raise_scope_only: re-raise ScopeOnlyAST at once so the caller can use its retry for a focused prompt.
+        """
         schema_dict = model_cls.model_json_schema()
         messages = [
             {"role": "system", "content": system_prompt},
@@ -287,14 +402,22 @@ class LLMClient:
         in_tok: Optional[int] = None
         out_tok: Optional[int] = None
 
-        for attempt in range(2):
+        last_content = ""
+        in_scope_hint = ""
+        for attempt in range(attempts):
             if attempt == 1 and last_error is not None:
                 messages = messages + [
+                    # Show the model its own rejected reply so the retry completes it instead of repeating it.
+                    {"role": "assistant", "content": last_content[:6000]},
                     {
                         "role": "user",
                         "content": (
-                            f"Previous output failed Pydantic validation: {str(last_error)[:400]}. "
-                            "Fix the JSON structure and return ONLY valid JSON matching UnifiedConstraintAST."
+                            f"Previous output was rejected: {str(last_error)[:400]}. {in_scope_hint}"
+                            "Return ONE JSON OBJECT (not an array, not wrapped in another key) whose top level "
+                            "directly contains all four arrays `doc_assessments`, `variables`, `facts`, `rules` "
+                            "(use [] for any that are empty), plus `missing_doc_queries` and `search_keywords`. "
+                            "Re-evaluate every provided document and include the variables, facts and rules "
+                            "from the in-scope documents.\n" + AST_OUTPUT_SKELETON
                         ),
                     }
                 ]
@@ -303,26 +426,51 @@ class LLMClient:
                 temperature=0.0,
                 max_tokens=max_tokens,
                 json_schema=(schema_name, schema_dict),
+                start_model_idx=min(attempt, max(0, len(self.model_chain) - 1)),
             )
             total_ms += ms
+            last_content = content
             fallback_triggered = fallback_triggered or fb
             in_tok = (in_tok or 0) + (it or 0) if it is not None else in_tok
             out_tok = (out_tok or 0) + (ot or 0) if ot is not None else out_tok
+            extract_log.info(
+                "attempt=%d model=%s finish_reason=%s out_tokens=%s chars=%d head=%r tail=%r",
+                attempt + 1, used_model, getattr(self, "last_finish_reason", None), ot, len(content),
+                content[:300], content[-200:],
+            )
             try:
                 parsed_json = self._parse_json_resilient(content)
-                validated = model_cls.model_validate(parsed_json)
-                if (
-                    isinstance(validated, UnifiedConstraintAST)
-                    and not validated.doc_assessments
-                    and not validated.variables
-                    and not validated.rules
-                ):
-                    raise ValueError(
-                        "Empty AST returned; top-level JSON must directly include "
-                        "'doc_assessments', 'variables', 'facts', and 'rules' arrays."
+                if isinstance(parsed_json, dict):
+                    extract_log.info(
+                        "attempt=%d parsed top_keys=%s counts=%s",
+                        attempt + 1, list(parsed_json.keys())[:12],
+                        {k: (len(parsed_json[k]) if isinstance(parsed_json.get(k), list) else "missing")
+                         for k in ("doc_assessments", "variables", "facts", "rules")},
                     )
+                if model_cls is UnifiedConstraintAST:
+                    parsed_json = self._normalize_ast_payload(parsed_json)
+                    if preset_assessments is not None and isinstance(parsed_json, dict):
+                        parsed_json["doc_assessments"] = preset_assessments
+                validated = model_cls.model_validate(parsed_json)
+                if isinstance(validated, UnifiedConstraintAST) and not validated.rules:
+                    in_scope = [d.doc_id for d in validated.doc_assessments if d.is_in_scope]
+                    # No rules is legitimate only when no document applies (every document out of scope).
+                    if in_scope or not validated.doc_assessments:
+                        if in_scope:
+                            in_scope_hint = (
+                                f"You only assessed document scope. In-scope documents: {', '.join(in_scope[:12])}. "
+                                "Now extract their variables, facts and rules. "
+                            )
+                        extract_log.warning(
+                            "attempt=%d empty AST: doc_assessments=%d in_scope=%s variables=%d rules=0",
+                            attempt + 1, len(validated.doc_assessments), in_scope, len(validated.variables),
+                        )
+                        raise ScopeOnlyAST([d.model_dump() for d in validated.doc_assessments], in_scope)
                 return validated, used_model, fallback_triggered, total_ms, in_tok, out_tok
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                extract_log.warning("attempt=%d rejected: %s: %s", attempt + 1, type(exc).__name__, str(exc)[:300])
+                if raise_scope_only and attempt == 0 and isinstance(exc, ScopeOnlyAST) and exc.in_scope:
+                    raise
                 last_error = exc
                 continue
 
@@ -347,19 +495,48 @@ class LLMClient:
                 f"{doc['text']}\n"
             )
         corpus_block = "\n---\n".join(doc_sections)
+        extract_log.info(
+            "synthesize query_chars=%d docs=%s corpus_chars=%d",
+            len(user_query), [(d["doc_id"], len(d["text"])) for d in documents], len(corpus_block),
+        )
         user_prompt = (
             f"Evaluation Date (as_of_date): {as_of_date}\n\n"
             f"=== USER REQUEST ===\n{user_query}\n\n"
             f"=== RETRIEVED DOCUMENTS ({len(documents)}) ===\n{corpus_block}\n"
-            "Synthesize the complete UnifiedConstraintAST JSON now."
+            + AST_OUTPUT_SKELETON
         )
-        ast_obj, used_model, fb, ms, in_tok, out_tok = await self._structured_extract(
-            UnifiedConstraintAST,
-            "UnifiedConstraintAST",
-            UNIFIED_AST_SYSTEM_PROMPT,
-            user_prompt,
-            max_tokens=8192,
-        )
+        try:
+            ast_obj, used_model, fb, ms, in_tok, out_tok = await self._structured_extract(
+                UnifiedConstraintAST,
+                "UnifiedConstraintAST",
+                UNIFIED_AST_SYSTEM_PROMPT,
+                user_prompt,
+                max_tokens=8192,
+                raise_scope_only=True,
+            )
+        except ScopeOnlyAST as scope:
+            # Step 2 (the one allowed retry): keep the scope decisions, send only in-scope documents,
+            # and ask for variables / facts / rules. Large multi-document prompts otherwise stop at scope.
+            focused = [d for d in doc_sections if any(f"### DOCUMENT: {i} |" in d for i in scope.in_scope)]
+            extract_log.info("two-step extraction: in_scope=%s focused_chars=%d", scope.in_scope, sum(map(len, focused)))
+            focused_prompt = (
+                f"Evaluation Date (as_of_date): {as_of_date}\n\n"
+                f"=== USER REQUEST ===\n{user_query}\n\n"
+                f"=== DOCUMENT SCOPE (already decided, keep as is) ===\n"
+                f"{json.dumps(scope.assessments, ensure_ascii=False)}\n\n"
+                f"=== IN-SCOPE DOCUMENTS ({len(focused)}) ===\n" + "\n---\n".join(focused) + "\n"
+                "Now extract the variables, facts and rules from these in-scope documents and the user request.\n"
+                + AST_OUTPUT_SKELETON
+            )
+            ast_obj, used_model, fb, ms, in_tok, out_tok = await self._structured_extract(
+                UnifiedConstraintAST,
+                "UnifiedConstraintAST",
+                UNIFIED_AST_SYSTEM_PROMPT,
+                focused_prompt,
+                max_tokens=8192,
+                attempts=1,
+                preset_assessments=scope.assessments,
+            )
 
         ir_summary: list[dict[str, Any]] = [
             {
@@ -421,7 +598,7 @@ class LLMClient:
             f"Evaluation Date (as_of_date): {as_of_date}\n"
             f"Z3 / AST Compiler Error:\n{error_message}\n\n"
             f"Broken UnifiedConstraintAST JSON:\n{broken_ast.model_dump_json(indent=2)}\n\n"
-            "Return the corrected UnifiedConstraintAST JSON."
+            "Return the corrected UnifiedConstraintAST JSON.\n" + AST_OUTPUT_SKELETON
         )
         repaired, used_model, fb, ms, in_tok, out_tok = await self._structured_extract(
             UnifiedConstraintAST,

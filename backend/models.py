@@ -59,18 +59,7 @@ class HealthResponse(BaseModel):
     z3: Z3Health
 
 
-PolicyCategory = Literal[
-    "security",
-    "privacy",
-    "finance",
-    "finance_amendment",
-    "ai_governance",
-    "approval",
-    "admin",
-    "network",
-    "informal_email",
-    "informal_chat",
-]
+PolicyCategory = str
 
 AuthorityTier = Literal["OFFICIAL_POLICY", "FORMAL_WAIVER", "INFORMAL_EMAIL_CHAT"]
 
@@ -391,6 +380,15 @@ class ASTFact(BaseModel):
     expr: ASTNode
     summary: str = ""
 
+    @field_validator("expr", mode="before")
+    @classmethod
+    def _parse_expr_str(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            from backend.expr_parser import parse_infix_expr
+
+            return parse_infix_expr(v)
+        return v
+
     @field_validator("authority", mode="before")
     @classmethod
     def _normalize_auth(cls, v: Any) -> str:
@@ -406,8 +404,8 @@ class ASTRule(BaseModel):
     """Normative policy rule, formal defeasible waiver, or informal directive constraint."""
 
     id: str
-    doc_id: str
-    clause: str
+    doc_id: str = "policy_pack"
+    clause: str = ""
     raw_quote: str = ""
     authority: ASTAuthority = "OFFICIAL"
     expr: ASTNode
@@ -417,6 +415,15 @@ class ASTRule(BaseModel):
     valid_until: Optional[str] = None
     highlight_tag: Literal["CONFLICT", "SUPPORT", "AMENDMENT", "CONDITION"] = "SUPPORT"
     summary: str = ""
+
+    @field_validator("expr", "when", mode="before")
+    @classmethod
+    def _parse_expr_str(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            from backend.expr_parser import parse_infix_expr
+
+            return parse_infix_expr(v)
+        return v
 
     @field_validator("authority", mode="before")
     @classmethod

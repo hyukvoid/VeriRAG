@@ -19,7 +19,6 @@ from typing import Any, Optional
 
 import z3
 
-from backend.autorag_client import AutoRAGClient, RetrievedDocument
 from backend.config import DEFAULT_TOP_K, MAX_RETRIEVAL_EXTRA_ROUNDS
 from backend.llm_client import LLMClient
 from backend.manifest import (
@@ -28,6 +27,7 @@ from backend.manifest import (
     load_policy_text,
     verify_quote,
 )
+from backend.retriever import LocalBM25Retriever, RetrievedDocument
 from backend.models import (
     ASTAuthority,
     ASTFact,
@@ -54,7 +54,7 @@ SCOPE_NOTICE = (
 class VeriRAGOrchestrator:
     """Coordinates isolated per-request verification runs across AutoRAG, Qwen AST, and Z3."""
 
-    def __init__(self, autorag: AutoRAGClient, llm: LLMClient) -> None:
+    def __init__(self, autorag: LocalBM25Retriever, llm: LLMClient) -> None:
         self.autorag = autorag
         self.llm = llm
         self._runs: dict[str, VerifyResponse] = {}
@@ -194,12 +194,22 @@ class VeriRAGOrchestrator:
             active_doc_ids = [
                 did for did in retrieved_docs.keys() if did not in out_of_scope_prior
             ]
-            new_ast, engine_out = await self._synthesize_and_solve(
-                user_query=req.query,
-                as_of_date=as_of,
-                doc_ids=active_doc_ids,
-                llm_calls=llm_calls,
-            )
+            # A failed or degenerate re-extraction must not discard the verified previous round:
+            # keep the prior AST/Z3 result and stop re-searching (logged in execution_logs).
+            try:
+                new_ast, new_engine_out = await self._synthesize_and_solve(
+                    user_query=req.query,
+                    as_of_date=as_of,
+                    doc_ids=active_doc_ids,
+                    llm_calls=llm_calls,
+                )
+            except RuntimeError as exc:
+                llm_calls.append(_round_fallback_log(extra_round, f"re-extraction failed: {exc}"))
+                break
+            if not new_ast.variables and not new_ast.rules:
+                llm_calls.append(_round_fallback_log(extra_round, "re-extraction returned no variables or rules"))
+                break
+            engine_out = new_engine_out
             # Preserve prior OUT_OF_SCOPE assessments for PolicyStatus accuracy
             existing_assess_ids = {d.doc_id for d in new_ast.doc_assessments}
             preserved_oos = [
@@ -513,6 +523,25 @@ def _project_verdict(
         "APPROVED",
         "승인 가능 — 검사된 규정과 양립",
         f"검증된 사실과 모든 공식 규정 조항이 논리적으로 양립합니다(SAT{range_str}).{cost_str}",
+    )
+
+
+def _round_fallback_log(extra_round: int, reason: str) -> LLMCallLog:
+    """Execution-log entry recording that a re-search round kept the previous AST/Z3 result."""
+    return LLMCallLog(
+        purpose="rule_extraction",
+        used_model="-",
+        fallback_triggered=True,
+        latency_ms=0,
+        llm_ms=0,
+        input_tokens=None,
+        output_tokens=None,
+        extracted_ir=[{
+            "kind": "round_fallback",
+            "round": extra_round,
+            "reason": reason[:300],
+            "kept": "previous round AST and Z3 result",
+        }],
     )
 
 

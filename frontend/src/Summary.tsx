@@ -77,7 +77,7 @@ export function Summary({ result: r, loading, elapsed, baselineRequested, query,
         </div>
 
         <div className="sum-col">
-          <p className="sum-who">VeriRAG 판정 <span className="mute">사내 문서 근거 + 규정 자동 검증</span></p>
+          <p className="sum-who">VeriRAG 판정 <span className="mute">로컬 문서 근거 + Z3 수학적 검증</span></p>
           {loading || !r || !z || !cf ? (
             <p className="sum-wait mono">응답 대기 · {elapsed}s</p>
           ) : (
@@ -87,9 +87,9 @@ export function Summary({ result: r, loading, elapsed, baselineRequested, query,
               </p>
               <dl className="sum-facts">
                 <div><dt>규정 검증</dt><dd className={`tone-${z.status}`}>{solverText(z.status)}</dd></div>
-                <div><dt>허용 보관 기간</dt><dd className="mono">{formatRange(z.feasible_retention_range)}</dd></div>
+                <div><dt>허용 수치 구간</dt><dd className="mono">{formatRange(z.feasible_retention_range)}</dd></div>
                 {cf.calculated_budget_krw !== null && (
-                  <div><dt>{cf.available ? '수정안 적용 시 월 예산' : '실질 월 예산'}</dt><dd className="mono">{formatKrw(cf.calculated_budget_krw)}</dd></div>
+                  <div><dt>{cf.available ? '대안 적용 시 산출 금액' : '산출 금액'}</dt><dd className="mono">{formatKrw(cf.calculated_budget_krw)}</dd></div>
                 )}
                 <div><dt>충돌 조항</dt><dd className="mono">{z.unsat_core.length}개</dd></div>
               </dl>

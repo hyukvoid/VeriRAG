@@ -46,7 +46,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
       <StepHead
         n={1}
         title="근거 문서 찾기"
-        meta={result ? `사내 문서 ${docs.length}건 중 관련 문서를 찾고 각 문서의 역할을 표시합니다` : '검증을 실행하면 문서별 역할이 표시됩니다.'}
+        meta={result ? `등록 문서 ${docs.length}건 중 관련 문서를 찾고 각 문서의 역할을 표시합니다` : '검증을 실행하면 문서별 역할이 표시됩니다.'}
       />
       <div className={result ? 'cols cols-1' : ''}>
         <section>
@@ -88,7 +88,7 @@ export function Step1({ policies, result, version }: { policies: PolicyMeta[] | 
 
         {result && (
           <section>
-            <h3 className="sub">검색 기록 <span className="mono mute">{version ? `AutoRAG ${version}` : ''}</span></h3>
+            <h3 className="sub">검색 기록 <span className="mono mute">{version ? `BM25 ${version}` : ''}</span></h3>
             {steps.map((s, si) => (
               <div key={`${s.round}-${si}`} className="round">
                 <p className="round-head">
@@ -130,7 +130,7 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
   const calls = result.execution_logs.llm_calls
   return (
     <>
-      <StepHead n={2} title="조건 정리" meta="요청과 문서에서 기간·비용·결재 같은 판단 조건을 AI가 뽑아 정리합니다" />
+      <StepHead n={2} title="조건 정리" meta="요청과 문서에서 기간·비용·권한 같은 판단 조건을 AI가 뽑아 정리합니다" />
       <div className="cols">
         <section>
           <h3 className="sub">요청 내용</h3>
@@ -147,7 +147,7 @@ export function Step2({ result, query }: { result: VerifyResponse; query: string
         </section>
         <section>
           <h3 className="sub">AI가 정리한 판단 조건</h3>
-          <p className="prose mute">요청과 문서에서 기간·비용·결재 경로 등 판단에 필요한 조건을 AI가 {calls.reduce((a, c) => a + c.extracted_ir.length, 0)}개 항목으로 정리했습니다. 이 조건으로 다음 단계에서 규정 충돌을 자동 검사합니다.</p>
+          <p className="prose mute">요청과 문서에서 기간·비용·권한·예외 등 판단에 필요한 조건을 AI가 {calls.reduce((a, c) => a + c.extracted_ir.length, 0)}개 항목으로 정리했습니다. 이 조건으로 다음 단계에서 규정 충돌을 자동 검사합니다.</p>
           <details className="fold expert">
             <summary>AI 분석 기록 보기 (전문가용 · 모델 · 소요 시간 · 원본 데이터)</summary>
           {calls.map((c, i) => (

@@ -1,0 +1,54 @@
+policy_id: saas_pricing_optimizer
+version: "2.1.0"
+description: "Multi-tier SaaS commitment, seat count & budget optimization policy."
+
+variables:
+  seats:
+    type: Int
+    mutable: true
+    role: primary_limit
+    description: "Number of licensed user seats"
+  is_annual:
+    type: Bool
+    mutable: true
+    description: "True for annual billing (20% discount), False for monthly"
+  include_sso:
+    type: Bool
+    mutable: false
+    description: "Whether Enterprise SSO add-on is required ($500/mo)"
+  monthly_budget:
+    type: Int
+    mutable: false
+    description: "Approved monthly software budget in USD"
+  effective_monthly_cost:
+    type: Real
+    mutable: false
+    provenance: derived
+    role: primary_cost
+    description: "Computed effective monthly spend in USD"
+
+rules:
+  - id: MIN_SEATS
+    clause: "Pricing §1.1"
+    summary: "Minimum 5 seats required for team plans."
+    expr: "seats >= 5"
+
+  - id: SSO_REQUIRES_ANNUAL_OR_25_SEATS
+    clause: "Pricing §2.1 (Enterprise SSO Eligibility)"
+    summary: "Enterprise SSO requires either annual billing or at least 25 seats."
+    expr: "implies(include_sso, is_annual or seats >= 25)"
+
+  - id: COST_FORMULA
+    clause: "Pricing §3.1 (Effective Monthly Cost)"
+    summary: "$40/seat base (20% off on annual billing) + $500/mo if SSO is enabled."
+    expr: "effective_monthly_cost == (seats * 40) * ite(is_annual, 0.8, 1.0) + ite(include_sso, 500, 0)"
+
+  - id: BUDGET_CAP
+    clause: "Finance §1.1 (Monthly Budget Cap)"
+    summary: "Effective monthly spend must stay within the approved monthly budget."
+    expr: "effective_monthly_cost <= monthly_budget"
+
+invariants:
+  - id: POSITIVE_SPEND
+    description: "Effective monthly cost is always strictly positive for valid plans."
+    expr: "effective_monthly_cost > 0"

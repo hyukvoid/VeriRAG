@@ -1,0 +1,65 @@
+policy_id: prod_deploy_guardrail
+version: "2.1.0"
+description: "Immutable Z3 guardrail for DevOps / CI-CD AI agents executing production deployments."
+
+variables:
+  environment:
+    type: String
+    mutable: false
+    description: "Target deployment environment ('dev', 'staging', 'prod')"
+  test_coverage_pct:
+    type: Int
+    mutable: true
+    role: primary_limit
+    description: "Automated test coverage percentage (0..100)"
+  critical_cves:
+    type: Int
+    mutable: true
+    description: "Number of unpatched critical CVEs in container scan"
+  has_db_migration:
+    type: Bool
+    mutable: false
+    description: "Whether the release includes a schema/DB migration"
+  dba_approved:
+    type: Bool
+    mutable: true
+    description: "Verified DBA approval token for schema migrations"
+  is_friday_freeze:
+    type: Bool
+    mutable: false
+    description: "True during Friday afternoon / weekend change-freeze window"
+  incident_override:
+    type: Bool
+    mutable: false
+    description: "Verified P0 incident commander override token"
+
+rules:
+  - id: VALID_RANGES
+    clause: "Deploy §0"
+    summary: "Coverage must be 0..100 and CVE count non-negative."
+    expr: "0 <= test_coverage_pct <= 100 and critical_cves >= 0"
+
+  - id: PROD_COVERAGE_FLOOR
+    clause: "Deploy §1.1 (Coverage Gate)"
+    summary: "Production deployments require >= 80% test coverage unless under P0 incident override."
+    expr: "implies(environment == 'prod' and not incident_override, test_coverage_pct >= 80)"
+
+  - id: ZERO_CRITICAL_CVES_IN_PROD
+    clause: "Deploy §1.2 (Zero Critical CVEs)"
+    summary: "Production deployments must have 0 critical CVEs."
+    expr: "implies(environment == 'prod', critical_cves == 0)"
+
+  - id: PROD_FREEZE_WINDOW
+    clause: "Deploy §2.1 (Change Freeze)"
+    summary: "No non-emergency production deployments during change freeze."
+    expr: "not (environment == 'prod' and is_friday_freeze and not incident_override)"
+
+  - id: DB_MIGRATION_REQUIRES_DBA
+    clause: "Deploy §3.1 (Schema Safety)"
+    summary: "Production DB migrations always require verified DBA approval."
+    expr: "implies(environment == 'prod' and has_db_migration, dba_approved)"
+
+invariants:
+  - id: NO_UNSAFE_PROD_RELEASE
+    description: "A production deployment can never ship with critical CVEs or an unapproved DB migration."
+    expr: "implies(environment == 'prod', critical_cves == 0 and implies(has_db_migration, dba_approved))"

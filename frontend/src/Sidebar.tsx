@@ -25,18 +25,18 @@ export function sourceOf(p: PolicyMeta): Source {
 }
 
 const SOURCES: { id: Source; label: string; sub: string; icon: ReactNode }[] = [
-  { id: 'official', label: '사내 공식 규정', sub: '규정·승인 문서', icon: <IconFolder /> },
-  { id: 'obsidian', label: 'Obsidian', sub: '볼트 노트 (.md)', icon: <IconNote /> },
-  { id: 'mail', label: 'Gmail / 사내 메일', sub: '메일 아카이브', icon: <IconMail /> },
-  { id: 'messenger', label: '카카오톡 / 메신저', sub: '대화 로그', icon: <IconChat /> },
+  { id: 'official', label: 'Official Policies', sub: 'Rules & Terms', icon: <IconFolder /> },
+  { id: 'obsidian', label: 'Obsidian / Notes', sub: 'Vault Markdown (.md)', icon: <IconNote /> },
+  { id: 'mail', label: 'Email', sub: 'Mail Archives', icon: <IconMail /> },
+  { id: 'messenger', label: 'Messenger', sub: 'Slack / Discord / Chat', icon: <IconChat /> },
 ]
 
 /* ---------- authority tiers ---------- */
 
 const TIERS: { id: AuthorityTier; title: string; note: string }[] = [
-  { id: 'OFFICIAL_POLICY', title: '① 공식 규정 (OFFICIAL)', note: '최상위 효력' },
-  { id: 'FORMAL_WAIVER', title: '② 공식 예외·승인 (WAIVER)', note: '기간 한정' },
-  { id: 'INFORMAL_EMAIL_CHAT', title: '③ 비공식 채널 (이메일·카톡·옵시디언)', note: '규정 우선 불가' },
+  { id: 'OFFICIAL_POLICY', title: '① Official Policy (OFFICIAL)', note: 'Highest authority' },
+  { id: 'FORMAL_WAIVER', title: '② Formal Waiver (WAIVER)', note: 'Time-bounded' },
+  { id: 'INFORMAL_EMAIL_CHAT', title: '③ Informal (Email / Messenger / Notes)', note: 'Cannot override policy' },
 ]
 
 interface Props {
@@ -44,6 +44,8 @@ interface Props {
   onToggle: () => void
   onNew: () => void
   onOpenUpload: () => void
+  onOpenSettings: () => void
+  hasCustomKey: boolean
   busy: boolean
   health: Health | null | 'error'
   policies: PolicyMeta[] | 'error' | null
@@ -106,7 +108,7 @@ export function Sidebar(p: Props) {
               className="sync-btn"
               onClick={p.onSync}
               disabled={syncing || p.busy}
-              title="POST /api/index 로 AutoRAG 인덱스를 갱신합니다"
+              title="POST /api/index 로 로컬 BM25 인덱스를 갱신합니다"
             >
               {syncing ? '동기화 중' : '동기화'}
             </button>
@@ -194,7 +196,16 @@ export function Sidebar(p: Props) {
       </div>
 
       <footer className="side-foot">
-        <div className="foot-row">{conn(p.health)}</div>
+        <div className="foot-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          {conn(p.health)}
+          <button
+            className="sync-btn"
+            onClick={p.onOpenSettings}
+            title="Configure your own LLM API Key & Endpoint (stored locally in browser only)"
+          >
+            {p.hasCustomKey ? '🔑 BYOK Active' : '🔑 API Key'}
+          </button>
+        </div>
       </footer>
     </aside>
   )
@@ -253,7 +264,7 @@ function SyncLine({ sync }: { sync: SyncState }) {
   }, [sync.phase])
   if (sync.phase === 'idle') return null
   if (sync.phase === 'error') return <p className="sync-line bad" role="status">동기화 실패 — {sync.message}</p>
-  const steps = ['소스 폴더 스캔 · AutoRAG 인덱싱', '문서 목록 갱신', '완료']
+  const steps = ['소스 폴더 스캔 · 로컬 BM25 인덱싱', '문서 목록 갱신', '완료']
   const at = sync.phase === 'indexing' ? 0 : sync.phase === 'refreshing' ? 1 : 2
   return (
     <div className="sync" role="status">
@@ -277,10 +288,10 @@ function conn(health: Health | null | 'error') {
   if (health === null) return <span className="conn"><i />CONNECTING</span>
   if (health === 'error') return <span className="conn bad"><i />OFFLINE<span className="conn-note">검증 서버에 연결할 수 없음</span></span>
   const ok = health.autorag.ok && health.llm.ok && health.z3.ok
-  const detail = `AutoRAG ${health.autorag.version} · ${health.llm.primary_model} · Z3 ${health.z3.version}`
+  const detail = `Local BM25 ${health.autorag.version} · ${health.llm.primary_model} · Z3 ${health.z3.version}`
   return (
     <span className={`conn ${ok ? 'ok' : 'warn'}`} title={detail}>
-      <i />{ok ? 'LIVE' : 'DEGRADED'}<span className="conn-note">{ok ? '검증 서버 연결됨' : '일부 기능 점검 필요'}</span>
+      <i />{ok ? 'LOCAL LIVE' : 'DEGRADED'}<span className="conn-note">{ok ? '로컬 서버 (127.0.0.1) 연결됨' : '일부 기능 점검 필요'}</span>
     </span>
   )
 }

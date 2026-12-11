@@ -1,0 +1,42 @@
+policy_id: ecommerce_promo_buggy
+version: "1.0.0"
+description: "Deceptively reasonable 6-rule e-commerce promo & refund policy containing a subtle multi-rule exploit."
+
+variables:
+  order_subtotal:  { type: Int,  mutable: false, description: "Order subtotal in USD ($100..$10,000)" }
+  is_vip:          { type: Bool, mutable: false, description: "VIP tier member" }
+  has_promo_code:  { type: Bool, mutable: false, description: "Seasonal promo code applied" }
+  vip_discount:    { type: Real, mutable: false, provenance: derived }
+  promo_discount:  { type: Real, mutable: false, provenance: derived }
+  referral_credit: { type: Int,  mutable: true,  description: "Referral credit applied ($0..$250)" }
+  partial_refund:  { type: Int,  mutable: true,  description: "Post-delivery partial refund ($0..50% of order)" }
+
+rules:
+  - id: ORDER_BOUNDS
+    clause: "Promo §0"
+    expr: "100 <= order_subtotal <= 10000 and referral_credit >= 0 and partial_refund >= 0"
+
+  - id: VIP_DISCOUNT_20PCT
+    clause: "Promo §1.1 (VIP 20%)"
+    expr: "vip_discount == ite(is_vip, order_subtotal * 0.20, 0)"
+
+  - id: PROMO_CODE_15PCT
+    clause: "Promo §1.2 (Promo Code 15%)"
+    expr: "promo_discount == ite(has_promo_code, order_subtotal * 0.15, 0)"
+
+  - id: STACKING_MIN_ORDER
+    clause: "Promo §1.3 (Stacking Floor)"
+    expr: "implies(is_vip and has_promo_code, order_subtotal >= 200)"
+
+  - id: REFERRAL_CREDIT_CAP
+    clause: "Promo §2.1 (Referral Credit Tiers)"
+    expr: "referral_credit <= 250 and implies(order_subtotal < 300, referral_credit <= 100)"
+
+  - id: PARTIAL_REFUND_CAP
+    clause: "Refund §3.1 (50% Partial Refund & Anti-Stacking)"
+    expr: "partial_refund <= order_subtotal * 0.50 and implies(partial_refund > 300, referral_credit == 0)"
+
+invariants:
+  - id: NO_NEGATIVE_NET_REVENUE
+    description: "Combined VIP + promo + referral credit + partial refund must NEVER exceed the order subtotal."
+    expr: "vip_discount + promo_discount + referral_credit + partial_refund <= order_subtotal"

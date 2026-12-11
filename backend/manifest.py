@@ -177,6 +177,81 @@ def register_uploaded_policy(
     return ManifestEntry.model_validate(new_record)
 
 
+def delete_policy_by_id(doc_id: str, *, allow_base_delete: bool = False) -> bool:
+    """Remove a policy from manifest.json and delete its file from POLICY_DIR.
+
+    When allow_base_delete=False, only dynamically uploaded policies (*-UPL-*) can be deleted.
+    """
+    if not allow_base_delete and "-UPL-" not in doc_id:
+        raise PermissionError(f"Base corpus document '{doc_id}' cannot be deleted via UI")
+
+    raw = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    policies: list[dict] = list(raw.get("policies", []))
+    target = next((p for p in policies if p.get("id") == doc_id), None)
+    if target is None:
+        return False
+
+    fname = str(target.get("filename") or "")
+    if fname:
+        fpath = (POLICY_DIR / fname).resolve()
+        if POLICY_DIR in fpath.parents and fpath.exists():
+            fpath.unlink()
+
+    raw["policies"] = [p for p in policies if p.get("id") != doc_id]
+    MANIFEST_PATH.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    clear_manifest_caches()
+    return True
+
+
+def ingest_local_file(
+    file_path: str | Path,
+    *,
+    authority_tier: str = "OFFICIAL_POLICY",
+) -> ManifestEntry:
+    """Read a local .pdf, .md, or .txt file and register it into the policy store."""
+    p = Path(file_path).expanduser().resolve()
+    if not p.exists() or not p.is_file():
+        raise FileNotFoundError(f"File not found: {p}")
+
+    ext = p.suffix.lower()
+    if ext not in {".pdf", ".md", ".txt"}:
+        raise ValueError(f"Unsupported extension '{ext}'. Allowed: .pdf, .md, .txt")
+
+    tier = authority_tier.strip().upper()
+    if tier not in {"OFFICIAL_POLICY", "FORMAL_WAIVER", "INFORMAL_EMAIL_CHAT"}:
+        raise ValueError(f"Invalid authority_tier: {tier}")
+
+    if ext == ".pdf":
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(p))
+        blocks: list[str] = []
+        for idx, page in enumerate(reader.pages, start=1):
+            t = (page.extract_text() or "").strip()
+            if t:
+                blocks.append(f"## Page {idx}\n\n{t}" if len(reader.pages) > 1 else t)
+        if not blocks:
+            raise ValueError("PDF contains no extractable text")
+        stem_title = p.stem.replace("_", " ").replace("-", " ").strip() or "Uploaded PDF Rule"
+        text_content = f"# {stem_title}\n\n" + "\n\n".join(blocks) + "\n"
+        target_ext = ".md"
+    else:
+        text_content = p.read_text(encoding="utf-8-sig")
+        if not text_content.strip():
+            raise ValueError("File is empty")
+        target_ext = ext
+
+    return register_uploaded_policy(
+        original_filename=p.name,
+        target_ext=target_ext,
+        text_content=text_content,
+        authority_tier=tier,
+    )
+
+
 UPLOADED_ID_RE = re.compile(r"^(POL|APR|MSG)-UPL-\d{3}(-\d+)?$")
 
 

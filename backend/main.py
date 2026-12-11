@@ -24,16 +24,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from pypdf import PdfReader
 
-from backend.autorag_client import AutoRAGClient
 from backend.config import MAX_BODY_BYTES, REQUEST_TIMEOUT_MS, get_fallback_models
-from backend.llm_client import LLMClient
+from backend.llm_client import LLMClient, reset_request_llm_override, set_request_llm_override
 from backend.manifest import (
     clear_manifest_caches,
+    get_manifest_by_id,
     get_policy_meta_list,
     load_manifest,
+    load_policy_text,
     register_uploaded_policy,
     remove_uploaded_policy,
 )
+from backend.retriever import LocalBM25Retriever
 from backend.models import (
     AutoRAGHealth,
     ErrorEnvelope,
@@ -50,7 +52,7 @@ from backend.orchestrator import VeriRAGOrchestrator
 from backend.z3_engine import get_z3_version
 
 
-autorag_client: AutoRAGClient
+autorag_client: LocalBM25Retriever
 llm_client: LLMClient
 orchestrator: VeriRAGOrchestrator
 
@@ -58,7 +60,7 @@ orchestrator: VeriRAGOrchestrator
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global autorag_client, llm_client, orchestrator
-    autorag_client = AutoRAGClient()
+    autorag_client = LocalBM25Retriever()
     await autorag_client.start()
     llm_client = LLMClient()
     orchestrator = VeriRAGOrchestrator(autorag=autorag_client, llm=llm_client)
@@ -84,8 +86,22 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-LLM-API-Key", "X-LLM-Base-URL", "X-LLM-Model"],
 )
+
+
+@app.middleware("http")
+async def bind_byok_llm_headers(request: Request, call_next):
+    """Apply optional per-request BYOK LLM headers safely in memory (never logged or persisted)."""
+    token = set_request_llm_override(
+        base_url=request.headers.get("x-llm-base-url"),
+        api_key=request.headers.get("x-llm-api-key"),
+        model=request.headers.get("x-llm-model"),
+    )
+    try:
+        return await call_next(request)
+    finally:
+        reset_request_llm_override(token)
 
 
 def _error_response(
@@ -179,6 +195,20 @@ async def health() -> HealthResponse:
 @app.get("/api/policies", response_model=PoliciesResponse)
 async def list_policies() -> PoliciesResponse:
     return PoliciesResponse(policies=get_policy_meta_list())
+
+
+@app.get("/api/policies/{doc_id}/content")
+async def get_policy_content(doc_id: str):
+    manifest_by_id = get_manifest_by_id()
+    entry = manifest_by_id.get(doc_id)
+    if entry is None:
+        return _error_response(404, "NOT_FOUND", f"Policy '{doc_id}' not found", "LOOKUP", retriable=False)
+    return {
+        "doc_id": entry.id,
+        "filename": entry.filename,
+        "title": entry.title,
+        "content": load_policy_text(entry.id),
+    }
 
 
 ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md"}
@@ -373,24 +403,12 @@ async def verify(req: VerifyRequestIn):
 
 
 class IndexRequestIn(BaseModel):
-    corpus_id: str = "verirag-synthetic-policies-v1"
+    corpus_id: str = "verirag-universal-rules-v2"
     full: bool = False
 
 
 @app.post("/api/index")
 async def trigger_index(body: IndexRequestIn) -> dict[str, Any]:
-    if body.corpus_id != "verirag-synthetic-policies-v1":
-        return JSONResponse(
-            status_code=400,
-            content=ErrorEnvelope(
-                error=StructuredErrorBody(
-                    code="INVALID_INPUT",
-                    message="Only approved synthetic corpus_id 'verirag-synthetic-policies-v1' is allowed",
-                    phase="INDEXING",
-                    retriable=False,
-                )
-            ).model_dump(),
-        )  # type: ignore[return-value]
     clear_manifest_caches()
     diag = await autorag_client.refresh_index(full=body.full)
     return diag
@@ -409,7 +427,11 @@ async def benchmark_results() -> dict[str, Any]:
     return {"status": "not_run"}
 
 
-if __name__ == "__main__":
+def run_server() -> None:
     import uvicorn
 
     uvicorn.run("backend.main:app", host="127.0.0.1", port=8000, reload=False)
+
+
+if __name__ == "__main__":
+    run_server()

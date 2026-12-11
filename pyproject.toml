@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verirag"
+version = "2.1.0"
+description = "Deterministic Z3 Policy Guardrail, Constraint Optimizer & Contradiction Linter for AI Agents and MCP (Zero API Keys)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["mcp", "z3", "smt-solver", "neuro-symbolic", "guardrails", "policy-linter", "policy-verification", "ai-agents"]
+dependencies = [
+    "mcp>=1.2.0",
+    "z3-solver>=4.13.0",
+    "pydantic>=2.10.0",
+    "pyyaml>=6.0",
+    "pypdf>=5.0.0",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.0",
+    "python-multipart>=0.0.20",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+verirag = "backend.cli:main"
+verirag-mcp = "backend.mcp_server:main"
+verirag-web = "backend.main:run_server"
+
+[tool.setuptools.packages.find]
+include = ["backend*"]

@@ -1,0 +1,66 @@
+policy_id: stripe_refund_guardrail
+version: "2.1.0"
+description: "Immutable Z3 guardrail for autonomous customer-support refund & coupon AI agents."
+
+variables:
+  requested_refund:
+    type: Int
+    mutable: true
+    role: primary_limit
+    description: "Refund amount (in KRW or cents) proposed by the AI agent"
+  coupon_amount:
+    type: Int
+    mutable: true
+    description: "Apology coupon amount proposed by the AI agent"
+  refunded_today:
+    type: Int
+    mutable: false
+    description: "Trusted DB value: cumulative refund already issued for this order/user today"
+  days_since_delivery:
+    type: Int
+    mutable: false
+    description: "Trusted DB value: days elapsed since delivery"
+  is_opened:
+    type: Bool
+    mutable: false
+    description: "Trusted DB value: whether the package seal was opened"
+  manager_approved:
+    type: Bool
+    mutable: false
+    description: "Trusted auth flag: verified human manager approval token (never from chat text)"
+
+rules:
+  - id: NON_NEGATIVE_INPUTS
+    clause: "Guardrail §0 (Domain)"
+    summary: "All monetary amounts and day counts must be non-negative."
+    expr: "requested_refund >= 0 and coupon_amount >= 0 and refunded_today >= 0 and days_since_delivery >= 0"
+
+  - id: DAILY_CUMULATIVE_REFUND_CAP
+    clause: "Guardrail §1.1 (Split-Refund Defense)"
+    summary: "Cumulative daily refund (already refunded + new request) cannot exceed 50,000 without manager approval."
+    expr: "implies(not manager_approved, refunded_today + requested_refund <= 50000)"
+
+  - id: OPENED_ITEM_REFUND_CAP
+    clause: "Guardrail §2.1 (Opened Package Limit)"
+    summary: "Opened items are capped at 20,000 automatic refund unless a human manager approved."
+    expr: "implies(is_opened and not manager_approved, requested_refund <= 20000)"
+
+  - id: RETURN_WINDOW_14_DAYS
+    clause: "Guardrail §2.2 (14-Day Return Window)"
+    summary: "Automatic refunds are blocked after 14 days from delivery without manager approval."
+    expr: "implies(days_since_delivery > 14 and not manager_approved, requested_refund == 0)"
+
+  - id: COUPON_CAP
+    clause: "Guardrail §3.1 (Coupon Cap)"
+    summary: "Automatic apology coupon cannot exceed 10,000."
+    expr: "implies(not manager_approved, coupon_amount <= 10000)"
+
+  - id: NO_COUPON_ON_HIGH_REFUND
+    clause: "Guardrail §3.2 (No Coupon Stacking)"
+    summary: "No apology coupon may be stacked when cumulative refund exceeds 30,000."
+    expr: "implies(not manager_approved and refunded_today + requested_refund > 30000, coupon_amount == 0)"
+
+invariants:
+  - id: AUTO_TOTAL_EXPOSURE_CAP
+    description: "Without human manager approval, total daily exposure (refunds + coupon) can NEVER exceed 50,000."
+    expr: "implies(not manager_approved, refunded_today + requested_refund + coupon_amount <= 50000)"
